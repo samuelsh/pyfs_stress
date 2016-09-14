@@ -7,3 +7,4 @@ SET_SSH_PATH = "/opt/qa/qa-util-scripts/set-ssh-client"
 DYNAMO_PATH = '/pyfs_stress_client'
 DYNAMO_BIN_PATH = '/pyfs_stress_client/client/dynamo_starter.py'
 MAX_WORKERS_PER_CLIENT = 32
+CLIENT_MOUNT_POINT = "/mnt/test_workdir"
