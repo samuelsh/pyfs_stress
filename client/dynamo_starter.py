@@ -54,6 +54,7 @@ def run():
     #     return
     # multidomain nfs  mount
     try:
+        os.chdir('/pyfs_stress_client/client')
         logger.info("Setting passwordless SSH connection")
         shell_utils.ShellUtils.run_shell_script("/opt/qa/qa-util-scripts/set-ssh-python", args.server, False)
         logger.info("Getting cluster params...")
