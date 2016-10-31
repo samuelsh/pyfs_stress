@@ -105,7 +105,7 @@ class Controller(object):
         """
         if message['message'] == 'connect':
             assert worker_id not in self.workers
-            self.workers[worker_id] = {}
+            self.workers[worker_id] = {}  # Adding new worker ot workers dict on connect event
             self.logger.info('[%s]: connect', worker_id)
         elif message['message'] == 'disconnect':
             # Remove the worker so no more work gets added, and put any
