@@ -4,7 +4,6 @@ import shutil
 
 import sys
 
-sys.path.append('/pyfs_stress_client/client')
 from dynamo import MAX_DIR_SIZE, DynamoException
 from utils import shell_utils
 
