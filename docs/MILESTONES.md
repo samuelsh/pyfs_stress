@@ -14,6 +14,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M3 Process/thread model, config propagation | Done |
 | M4 Application (Redis) locking | Dropped |
 | M5 State hygiene, cleanup, reproducibility | Partially done |
+| M6 Metadata direction | Open |
 
 ---
 
@@ -311,6 +312,19 @@ files.
       mark re-queued jobs. Document that `--seed` does not make runs
       reproducible on its own (async timing, unseeded client choices).
 - [ ] Replace `TestSeedLogic` (tests Python's `random`, not our code).
+- [ ] Replace the 100 ms dispatch sleep (`async_controller.py`) with a
+      blocking read of the result queue with a timeout. Not the limit on
+      lab today, but on a fast filesystem it caps each worker at ~40
+      ops/s (local benchmark: 6,400 ops/s at 32 workers with a 1 ms sleep).
+- [ ] Protocol version in the client's `connect` message; the controller
+      rejects a mismatch.
+- [ ] Per-result overhead: pretty-printed DEBUG line per result, journal
+      flush per job, `strptime` per result for `creation_time`/`modify_time`
+      that verification no longer uses.
+- [ ] Deployment does `pip install` from the internet on every client and
+      run: build a self-contained bundle once, for isolated lab networks.
+- [ ] README: on macOS run the controller with `TZ=` set (with `TZ` unset
+      `time.localtime` costs ~120 µs, capping the controller near 900 ops/s).
 
 ---
 
@@ -335,3 +349,36 @@ same and passed.
 - [ ] Not done: checking regions other than the last write. Files are sparse
       up to 1 TB, so a scrub would sample blocks and accept zeros or any stamp
       of this run with the right offset.
+
+---
+
+## M6 -- Metadata direction
+
+The tool's niche is namespace consistency across clients and mounts, plus
+data that follows files through namespace changes; raw data integrity under
+load is left to fio/vdbench running alongside. From the follow-up
+architecture review (Nov 28), not started.
+
+- [ ] Check whether vdbench, with a file system definition shared across
+      hosts and validation on, already covers these scenarios (about an
+      hour). If it refuses validation on shared files, that confirms the gap.
+- [ ] Decide `lookupcache`: either document that the tool tests a stricter
+      setup than customers run (`lookupcache=none`), or add a second profile
+      with the default cache where name checks only apply after the cache
+      window.
+- [ ] Model files by stable ID instead of name. Paths are hard-wired to
+      `/<dir>/<file>` (`split_target`, the client's `split('/')[1]` in
+      rename, directories keyed by name hash). Target: each file has an ID
+      mapped to its state, each directory maps names to file IDs plus its
+      child directories. Rename moves one entry, delete removes one. Roughly
+      a rewrite of `tree/dirtree.py` and path handling, not the controller or
+      transport.
+- [ ] Wider namespace coverage, on top of the ID model: nested directories,
+      directory rename and `rmdir`, directory listings compared with the
+      expected names (minus names with operations in flight), `stat` size
+      and inode compared across mounts, hard links and symlinks if wanted.
+- [ ] Re-read old data. Only ~10 directories are active and a directory is
+      never checked again after 10,000 touches, so data written long ago is
+      never re-read. Add slow background re-reads of retired directories.
+- [ ] Re-verify after failover: record results in the journal (see M5) so
+      everything written can be re-checked after a node failover or upgrade.
