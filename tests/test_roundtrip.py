@@ -1,6 +1,7 @@
 """
 Round-trip tests: server request builders -> real client operations on a temp directory -> server response handlers.
 """
+import errno
 import logging
 import os
 import random
@@ -342,6 +343,28 @@ def test_write_result_processed_after_delete_does_not_mark_file_on_disk(h):
     stat = h.dispatch('stat')
     assert stat['data']['verify_exists'] is False
     assert h.complete(stat, h.execute(stat)) is False
+
+
+def estale(msg):
+    msg.update(result='failed', error_code=errno.ESTALE, error_message='Stale file handle')
+    return msg
+
+
+def test_touch_estale_racing_delete_is_benign(tmp_path):
+    harness = Harness(str(tmp_path))
+    harness.run('mkdir')
+    touch = harness.dispatch('touch')
+    touch_msg = harness.execute(touch)
+    delete = harness.dispatch('delete')  # removes the file between touch's create and its write
+    harness.complete(delete, harness.execute(delete))
+    assert harness.complete(touch, estale(touch_msg)) is False
+
+
+def test_touch_estale_without_removal_is_critical(tmp_path):
+    harness = Harness(str(tmp_path))
+    harness.run('mkdir')
+    touch = harness.dispatch('touch')
+    assert harness.complete(touch, estale(harness.execute(touch))) is True
 
 
 def test_missing_file_is_detected_again_after_recreation(h):

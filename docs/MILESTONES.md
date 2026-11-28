@@ -154,6 +154,12 @@ exit codes in every run. Findings and fixes:
       missing file with `w+b` after an existence check, so two writers
       creating the same file could wipe each other's data. Now
       `O_RDWR | O_CREAT` without `O_TRUNC`.
+- [x] `ESTALE` on `touch` is benign only when a delete/rename of the name
+      raced it (touch creates the file, then writes a byte to it).
+- [ ] Make `ESTALE` on the other file operations race-conditional too
+      (today blanket benign). Needs a per-file "handle generation" bumped by
+      delete, rename and rename-over (source and destination), so a stale
+      handle on a file nobody replaced is reported.
 - Expected noise, not errors: `ESTALE` on operations racing a delete,
   `touch` `EEXIST` after a write recreated the name, kernel
   `lockd: unexpected unlock status: 7`.

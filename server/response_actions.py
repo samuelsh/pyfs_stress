@@ -285,11 +285,20 @@ def _check_enoent(logger, incoming_message, dir_tree, request):
     return False
 
 
+def _touch_raced_removal(dir_tree, request):
+    """touch creates the file and then writes to it; a delete/rename of the name in between makes the handle stale."""
+    _, f = _lookup(dir_tree, request['target'])
+    return f is None or not _same_incarnation(f, request) or f.pending_removes > 0
+
+
 def handle_failure(logger, incoming_message, dir_tree, request):
     action = incoming_message['action']
     code = incoming_message['error_code']
     _settle_failed_mutation(action, dir_tree, request)
     if code in BENIGN_ERRORS.get(action, set()):
+        return False
+    if action == 'touch' and code == errno.ESTALE and _touch_raced_removal(dir_tree, request):
+        logger.debug(f"Touch of {request['target']} raced a delete/rename: {incoming_message['error_message']}")
         return False
     if code == errno.ENOENT and action != 'mkdir':
         return _check_enoent(logger, incoming_message, dir_tree, request)
