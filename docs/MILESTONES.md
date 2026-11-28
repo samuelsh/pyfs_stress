@@ -275,9 +275,14 @@ files.
 - [x] Watch the "truncate reported success but did not take effect" finding
       on longer runs: not seen in the first run with exclusion (run 7 had 2).
       Closed with the M2 item.
-- [ ] `min_verified_read_ratio` stays 0.05 globally: `workload1` is 55%
+- [x] `min_verified_read_ratio` stays 0.05 globally: `workload1` is 55%
       touch and 5% reads, so most of its reads are of never-written files.
       For `iops_rw` on the lab cluster, 0.25 in `server/config.json` leaves 2x margin.
+      Calibrated on the 16 lab `iops_rw` runs with read stats: 0.42-0.55
+      normally, 0.19 and 0.27 in the slow-cluster runs (10:17, 10:49), 0.30
+      with `--lookupcache all`. 0.25 would have failed the 10:49 run, so the
+      default is now 0.1 (half the lowest legitimate run). `workload1` has
+      no runs yet; set its own value in the config if it trips.
 - [x] Reads on non-hot files are still skipped after conservative settling:
       a failed `rename_exist` (e.g. `ENOENT` on a deleted source) marks the
       untouched destination unverifiable until its next clean write. On

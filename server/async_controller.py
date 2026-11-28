@@ -22,8 +22,9 @@ POLL_TIMEOUT_MS = 10
 IO_BATCH = 1000
 THREAD_JOIN_TIMEOUT = 5
 MAX_JOBS_PER_WORKER = 4
-# ponytail: uncalibrated guess, tune from real runs (config: min_verified_read_ratio)
-MIN_VERIFIED_READ_RATIO = 0.05
+# Lab iops_rw runs verify 0.42-0.55 of reads, 0.19 in a slow-cluster phase, 0.30 with --lookupcache all.
+# ponytail: one global floor; workloads with few writes (workload1) may need their own (config: min_verified_read_ratio)
+MIN_VERIFIED_READ_RATIO = 0.1
 MIN_READS_TO_JUDGE = 100
 # A job outstanding this long means a hung operation or a dead worker. Lab saw single operations take 137 s
 # while the cluster was degraded.

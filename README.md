@@ -180,7 +180,7 @@ Optional keys in `server/config.json`:
 | Key | Default | Description |
 |-----|---------|-------------|
 | `contended_op_ratio` | `0.2` | Share of file picks that go to hot files. `0` disables same-file overlap |
-| `min_verified_read_ratio` | `0.05` | Minimum share of successful reads that verify non-empty data |
+| `min_verified_read_ratio` | `0.1` | Minimum share of successful reads that verify non-empty data |
 | `job_deadline_s` | `300` | Seconds before an outstanding job counts as hung |
 | `max_jobs_per_worker` | `4` | Jobs queued per client worker |
 
