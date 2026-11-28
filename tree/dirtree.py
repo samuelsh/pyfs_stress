@@ -218,11 +218,12 @@ class Directory(object):
     def delete_file_by_name(self, name):
         del self.files_dict[name_hash(name)]
 
-    def rename_file(self, source_name, dest_name):
-        """Track source_name as moved to dest_name. The new File keeps the source's data state."""
+    def rename_file(self, source_name, dest_name, data_state):
+        """Track source_name as moved to dest_name; data_state is the source's data when the rename was
+        dispatched."""
         source = self.files_dict[name_hash(source_name)]
         new_file = File(name=dest_name)
-        new_file.copy_data_state(source)
+        new_file.set_data_state(data_state)
         self.files_dict[name_hash(new_file.name)] = new_file
         source.ondisk = False
         return new_file
@@ -258,8 +259,10 @@ class File(object):
         self.pending_writes = 0  # dispatched data mutations still waiting for a response
         self.write_overlap = False  # a mutation overlapped another one or failed since the file was last quiet
         self.verifiable = True  # the last-write range/hash reliably describe the data on disk
+        # Each delete/rename of the name starts a new incarnation. Results of operations dispatched in an older
+        # incarnation, or while a removal was in flight (its order on the server is unknown), must not update it.
         self.ns_gen = 0  # bumped on every dispatched delete/rename of this name
-        self.removed = False  # a delete/rename of this name has been dispatched
+        self.pending_removes = 0  # dispatched deletes/renames of this name still waiting for a response
 
     @property
     def name(self):
@@ -270,7 +273,7 @@ class File(object):
         self._name = new_name
 
     def begin_write(self):
-        if self.pending_writes:
+        if self.pending_writes or self.pending_removes:
             self.write_overlap = True
         self.pending_writes += 1
         self.write_gen += 1
@@ -285,12 +288,33 @@ class File(object):
             self.write_overlap = False
 
     def begin_remove(self):
+        """A delete/rename of this name was dispatched. Whatever is created under the name afterwards starts
+        empty; until a clean write completes in the new incarnation, its data is not verified."""
         self.ns_gen += 1
-        self.removed = True
+        self.pending_removes += 1
+        self.write_gen += 1  # in-flight reads may see the old or the new incarnation
+        if self.pending_writes:
+            self.write_overlap = True
+        self.verifiable = False
+        self.set_data_state(EMPTY_DATA_STATE)
 
-    def copy_data_state(self, other):
-        self.data_pattern = other.data_pattern
-        self.data_pattern_len = other.data_pattern_len
-        self.data_pattern_hash = other.data_pattern_hash
-        self.data_pattern_offset = other.data_pattern_offset
-        self.size = other.size
+    def end_remove(self):
+        self.pending_removes = max(0, self.pending_removes - 1)
+
+    @property
+    def ns_quiet(self):
+        return self.pending_removes == 0
+
+    def data_state(self):
+        return {'data_pattern': self.data_pattern, 'chunk_size': self.data_pattern_len,
+                'hash': self.data_pattern_hash, 'offset': self.data_pattern_offset, 'size': self.size}
+
+    def set_data_state(self, state):
+        self.data_pattern = state['data_pattern']
+        self.data_pattern_len = state['chunk_size']
+        self.data_pattern_hash = state['hash']
+        self.data_pattern_offset = state['offset']
+        self.size = state['size']
+
+
+EMPTY_DATA_STATE = {'data_pattern': 0, 'chunk_size': 0, 'hash': EMPTY_HASH, 'offset': 0, 'size': 0}

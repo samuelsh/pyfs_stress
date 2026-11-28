@@ -1,7 +1,7 @@
 """
 Request builders. Besides the fields the client needs, every request records what the controller expected at
-dispatch time ('verify_exists', 'ns_gen', 'verify_data', 'wgen'). Response handlers compare against this snapshot
-instead of timestamps, so verification does not depend on client clocks.
+dispatch time ('verify_exists', 'ns_gen', 'ns_quiet', 'verify_data', 'wgen', 'src_state'). Response handlers compare
+against this snapshot instead of timestamps, so verification does not depend on client clocks.
 """
 from utils import shell_utils
 
@@ -23,9 +23,16 @@ def request_action(action, logger, dir_tree, **kwargs):
     }[action](logger, dir_tree, **kwargs)
 
 
+def _record_incarnation(data, f, prefix=''):
+    """Record which incarnation of the name the request targets, and whether no removal was in flight."""
+    data[prefix + 'ns_gen'] = f.ns_gen
+    data[prefix + 'ns_quiet'] = f.ns_quiet
+
+
 def _expect_file(data, f, removes=False):
     """Record whether f must exist when the request runs. Call before any other bookkeeping on f."""
-    data['verify_exists'] = f.ondisk and not f.removed
+    data['verify_exists'] = f.ondisk and f.ns_quiet
+    data['ns_quiet'] = f.ns_quiet
     if removes:
         f.begin_remove()
     data['ns_gen'] = f.ns_gen
@@ -89,6 +96,7 @@ def touch_request(logger, dir_tree, **kwargs):
     target = "/".join(['', rdir.tag, fname])
     data['target'] = target
     data['verify_exists'] = rdir.data.ondisk
+    _record_incarnation(data, rdir.data.get_file_by_name(fname))
     return data
 
 
@@ -169,14 +177,21 @@ def rename_request(logger, dir_tree, **kwargs):
     target = "/".join(['', rdir.tag, fname])
     uuid = file_to_rename.uuid
     file_to_rename.tid += 1
-    _expect_file(data, file_to_rename, removes=True)
+    _snapshot_rename_source(data, file_to_rename)
     data['tid'] = file_to_rename.tid
     data['target'] = target
     data['uuid'] = uuid
     data['rename_dest'] = shell_utils.StringUtils.get_random_string_nospec(64)
-    data['verify_data'] = file_to_rename.verifiable
-    data['wgen'] = file_to_rename.write_gen
     return data
+
+
+def _snapshot_rename_source(data, src):
+    """The renamed content is known only if the source was quiet at dispatch. 'wgen' is taken after the removal
+    is recorded, so any write to the old name dispatched later invalidates it."""
+    data['verify_data'] = src.verifiable and src.ns_quiet
+    data['src_state'] = src.data_state()
+    _expect_file(data, src, removes=True)
+    data['wgen'] = src.write_gen
 
 
 def rename_exist_request(logger, dir_tree, **kwargs):
@@ -195,9 +210,8 @@ def rename_exist_request(logger, dir_tree, **kwargs):
     data['rename_dest'] = "/".join(['', rdir_dst.tag, dst_fname])
     uuid = src_file_to_rename.uuid
     src_file_to_rename.tid += 1
-    _expect_file(data, src_file_to_rename, removes=True)
-    data['verify_data'] = src_file_to_rename.verifiable
-    data['wgen'] = src_file_to_rename.write_gen
+    _snapshot_rename_source(data, src_file_to_rename)
+    _record_incarnation(data, dst_file, prefix='dst_')
     dst_file.begin_write()
     data['tid'] = src_file_to_rename.tid
     data['target'] = target

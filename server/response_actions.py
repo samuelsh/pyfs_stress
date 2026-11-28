@@ -44,11 +44,27 @@ def generic_error_handler(logger, incoming_message):
     return True
 
 
+def _same_incarnation(f, request, prefix=''):
+    """True if the request was dispatched in f's current incarnation with no removal in flight, so its result
+    describes the name as it is now."""
+    return bool(request.get(prefix + 'ns_quiet')) and request.get(prefix + 'ns_gen') == f.ns_gen
+
+
+REMOVING_ACTIONS = ('delete', 'rename', 'rename_exist')
+
+
 def response_action(logger, incoming_message, dir_tree, request):
     """Process a client response message. Returns True if a critical (unexpected) error was detected."""
+    action = incoming_message['action']
     if incoming_message['result'] == 'success':
-        return bool(SUCCESS_HANDLERS[incoming_message['action']](logger, incoming_message, dir_tree, request))
-    return bool(handle_failure(logger, incoming_message, dir_tree, request))
+        critical = SUCCESS_HANDLERS[action](logger, incoming_message, dir_tree, request)
+    else:
+        critical = handle_failure(logger, incoming_message, dir_tree, request)
+    if action in REMOVING_ACTIONS:
+        _, source = _lookup(dir_tree, request['target'])
+        if source is not None:
+            source.end_remove()
+    return bool(critical)
 
 
 def mkdir_success(logger, incoming_message, dir_tree, request):
@@ -76,6 +92,9 @@ def touch_success(logger, incoming_message, dir_tree, request):
         logger.warning(f"Touched file {dir_name}/{file_name} is not tracked, ignoring")
         return False
     syncdir.data.size += 1
+    if not _same_incarnation(f, request):
+        logger.debug(f"Touch of {request['target']} raced a delete/rename, existence unknown")
+        return False
     f.ondisk = True
     f.creation_time = _message_time(incoming_message)
     f.uuid = uuid.uuid4().hex[-5:]  # Unique session ID, will be modified on each file modify action
@@ -118,6 +137,10 @@ def write_success(logger, incoming_message, dir_tree, request):
     if wfile is None:
         logger.debug(f"File {request['target']} is no longer tracked, skipping write result")
         return False
+    if not _same_incarnation(wfile, request):
+        logger.debug(f"Write to {request['target']} raced a delete/rename, data unknown")
+        wfile.end_write(False)
+        return False
     data = incoming_message['data']
     write_time = _message_time(incoming_message)
     # Write creates the file when it does not exist yet, e.g. when it arrives before touch
@@ -138,6 +161,9 @@ def write_success(logger, incoming_message, dir_tree, request):
 def truncate_success(logger, incoming_message, dir_tree, request):
     _, wfile = _lookup(dir_tree, request['target'])
     if wfile is None:
+        return False
+    if not _same_incarnation(wfile, request):
+        wfile.end_write(False)
         return False
     wfile.modify_time = _message_time(incoming_message)
     wfile.size = incoming_message['data']['size']
@@ -163,7 +189,7 @@ def rename_success(logger, incoming_message, dir_tree, request):
     if rfile is None:
         logger.debug(f"File {request['target']} is no longer tracked, skipping rename result")
         return False
-    new_file = rename_dir.data.rename_file(rfile.name, incoming_message['data']['rename_dest'])
+    new_file = rename_dir.data.rename_file(rfile.name, incoming_message['data']['rename_dest'], request['src_state'])
     new_file.ondisk = True
     new_file.creation_time = _message_time(incoming_message)
     # Content is unchanged by rename, unless a write to the old name was in flight at dispatch or dispatched since
@@ -182,8 +208,10 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
     if dst_file is None:
         logger.debug(f"Destination {request['rename_dest']} is no longer tracked, skipping")
         return False
-    if src_file is not None:
-        dst_file.copy_data_state(src_file)
+    if not _same_incarnation(dst_file, request, prefix='dst_'):
+        dst_file.end_write(False)
+        return False
+    dst_file.set_data_state(request['src_state'])
     dst_file.ondisk = True
     dst_file.modify_time = _message_time(incoming_message)
     dst_file.end_write(src_ok)

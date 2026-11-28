@@ -182,7 +182,6 @@ def read(mount_point, incoming_data, **kwargs):
 def write(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
     flock = kwargs['flock']
-    io_mode = 'rb+'
     if incoming_data['io_type'] == 'sequential':
         offset = incoming_data['offset'] + incoming_data['data_pattern_len']
     else:
@@ -195,9 +194,8 @@ def write(mount_point, incoming_data, **kwargs):
     chunk_size = len(pattern_to_write)
     data_hash = data_pattern['checksum']
     file_path = ''.join([mount_point, incoming_data['target']])
-    if not os.path.exists(file_path):
-        io_mode = 'w+b'
-    with open(file_path, io_mode) as f:
+    # Create a missing file without O_TRUNC: two writers racing to create it must not wipe each other's data
+    with os.fdopen(os.open(file_path, os.O_RDWR | os.O_CREAT, 0o666), 'r+b') as f:
         acquire_lock(flock, f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, chunk_size, offset)
         f.seek(offset)
         f.write(pattern_to_write)

@@ -249,6 +249,92 @@ def test_enoent_on_synced_directory_is_detected(h):
     assert h.complete(work, h.execute(work)) is True
 
 
+def dispatch_for(harness, action, file_name):
+    """Dispatch `action` until it targets file_name (requests pick a random file)."""
+    for _ in range(200):
+        work = harness.dispatch(action)
+        if work['data']['target'].split('/')[2] == file_name:
+            return work
+    raise AssertionError(f"no {action} request targeted {file_name}")
+
+
+@pytest.mark.parametrize('remove', ['delete', 'rename'])
+def test_late_touch_recreating_removed_name_is_not_checked_against_old_data(tmp_path, remove):
+    """Seen in the lab: a touch queued behind slow jobs ran after the name was written and renamed away, creating an
+    empty file. Reads of the name were then verified against the data that had moved."""
+    harness = Harness(str(tmp_path))
+    harness.run('mkdir')
+    late_touch = harness.dispatch('touch')
+    name = late_touch['data']['target'].split('/')[2]
+    _, msg, _ = harness.run('write')
+    assert msg['result'] == 'success'
+    _, msg, critical = harness.run(remove)
+    assert msg['result'] == 'success' and not critical
+    msg = harness.execute(late_touch)
+    assert msg['result'] == 'success'  # the old name exists again, empty
+    assert harness.complete(late_touch, msg) is False
+
+    read = dispatch_for(harness, 'read', name)
+    assert read['data']['verify_data'] is False
+    assert harness.complete(read, harness.execute(read)) is False
+
+    write = dispatch_for(harness, 'write', name)
+    harness.complete(write, harness.execute(write))
+    read = dispatch_for(harness, 'read', name)
+    assert read['data']['verify_data'] is True, "a clean write in the new incarnation is verifiable again"
+    assert harness.complete(read, harness.execute(read)) is False
+
+
+def test_touch_result_processed_after_delete_does_not_mark_file_on_disk(tmp_path):
+    harness = Harness(str(tmp_path))
+    harness.run('mkdir')
+    touch = harness.dispatch('touch')
+    touch_msg = harness.execute(touch)
+    delete = harness.dispatch('delete')
+    delete_msg = harness.execute(delete)
+    assert delete_msg['result'] == 'success'
+    harness.complete(delete, delete_msg)
+    harness.complete(touch, touch_msg)  # the touch ran first on disk, but its result arrives last
+    stat = harness.dispatch('stat')
+    assert stat['data']['verify_exists'] is False
+    assert harness.complete(stat, harness.execute(stat)) is False
+
+
+def test_write_result_processed_after_delete_does_not_mark_file_on_disk(h):
+    write = h.dispatch('write')
+    write_msg = h.execute(write)
+    delete = h.dispatch('delete')
+    h.complete(delete, h.execute(delete))
+    assert h.complete(write, write_msg) is False  # the write ran first on disk, but its result arrives last
+    stat = h.dispatch('stat')
+    assert stat['data']['verify_exists'] is False
+    assert h.complete(stat, h.execute(stat)) is False
+
+
+def test_missing_file_is_detected_again_after_recreation(h):
+    _, msg, critical = h.run('delete')
+    assert msg['result'] == 'success' and not critical
+    _, msg, _ = h.run('write')  # recreates the name in a new incarnation
+    assert msg['result'] == 'success'
+    stat = h.dispatch('stat')
+    assert stat['data']['verify_exists'] is True
+    os.remove(h.path_of(stat['data']['target']))
+    assert h.complete(stat, h.execute(stat)) is True
+
+
+def test_write_creating_a_file_never_truncates_existing_data(h, monkeypatch):
+    first, msg, _ = h.run('write')
+    path = h.path_of(first['data']['target'])
+    offset, chunk, expected_hash = msg['data']['offset'], msg['data']['chunk_size'], msg['data']['hash']
+    # Another writer creates the file between an existence check and the open
+    monkeypatch.setattr(client_actions.os.path, 'exists', lambda p: False)
+    h.run('write')
+    monkeypatch.undo()
+    with open(path, 'rb') as f:
+        f.seek(offset)
+        assert client_actions.xxhash.xxh64(f.read(chunk)).intdigest() == expected_hash
+
+
 def test_rename_exist_destination_comes_from_destination_dir(tmp_path):
     harness = Harness(str(tmp_path))
     for _ in range(3):

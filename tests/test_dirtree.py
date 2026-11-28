@@ -87,11 +87,28 @@ def test_directory_rename_file():
     d.touch()
     f = d.get_file_by_name('original')
     f.ondisk = True
-    new_f = d.rename_file('original', 'renamed')
+    state = {'data_pattern': 7, 'chunk_size': 4096, 'hash': 123, 'offset': 100, 'size': 4196}
+    new_f = d.rename_file('original', 'renamed', state)
     assert new_f.name == 'renamed'
+    assert new_f.data_state() == state
     old_f = d.get_file_by_name('original')
     assert old_f is not None
     assert old_f.ondisk is False
+
+
+def test_file_removal_starts_empty_unverified_incarnation():
+    f = File(name='f')
+    f.set_data_state({'data_pattern': 7, 'chunk_size': 4096, 'hash': 123, 'offset': 100, 'size': 4196})
+    ns_gen, write_gen = f.ns_gen, f.write_gen
+    f.begin_remove()
+    assert (f.ns_gen, f.write_gen) == (ns_gen + 1, write_gen + 1)
+    assert not f.ns_quiet and not f.verifiable
+    assert f.data_state()['chunk_size'] == 0
+    f.begin_write()
+    f.end_remove()
+    f.end_write(True)
+    assert f.ns_quiet
+    assert not f.verifiable, "a write dispatched while the removal was in flight is ambiguous"
 
 
 def test_directory_delete_file():

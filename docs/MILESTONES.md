@@ -126,8 +126,22 @@ exit codes in every run. Findings and fixes:
       `ESTALE` (benign). Linux returns `ENOLCK` only for
       `NLM4_DENIED_NOLOCKS` (server out of resources), `NLM4_FAILED` or an
       unknown status, so the server is not answering per the RFC.
-- [ ] Capture the actual NLM status (`lockd:nlmclnt_lock` tracepoint) in a
-      long `--strict` run and raise it with the NFS team.
+- [ ] Capture the actual NLM status (`lockd:nlmclnt_lock` tracepoint,
+      filter `status != 0`) in a long `--strict` run and raise it with the NFS
+      team. So far the server answers `LCK_DENIED` for contention and
+      `STALE_FH` for most locks on deleted files, as the RFC requires.
+- [x] **False corruption after a name was removed and recreated (tool
+      bug).** A `touch` queued behind slow jobs ran after its file had been
+      written and renamed away, creating an empty file under the old name;
+      reads were verified against the data that had moved. Each delete/rename
+      now starts a new incarnation of the name: the recorded data is reset,
+      and results of operations dispatched in an older incarnation or while a
+      removal was in flight (unknown order on the server) no longer update
+      existence or data. Rename snapshots the source's data at dispatch.
+- [x] **Client write truncated concurrent creators.** `write` opened a
+      missing file with `w+b` after an existence check, so two writers
+      creating the same file could wipe each other's data. Now
+      `O_RDWR | O_CREAT` without `O_TRUNC`.
 - Expected noise, not errors: `ESTALE` on operations racing a delete,
   `touch` `EEXIST` after a write recreated the name, kernel
   `lockd: unexpected unlock status: 7`.
