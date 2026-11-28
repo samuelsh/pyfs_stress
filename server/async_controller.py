@@ -22,6 +22,9 @@ POLL_TIMEOUT_MS = 10
 IO_BATCH = 1000
 THREAD_JOIN_TIMEOUT = 5
 MAX_JOBS_PER_WORKER = 4
+# ponytail: uncalibrated guess, tune from real runs (config: min_verified_read_ratio)
+MIN_VERIFIED_READ_RATIO = 0.05
+MIN_READS_TO_JUDGE = 100
 
 
 __author__ = 'samuels'
@@ -112,6 +115,7 @@ class Controller(object):
             # Each client worker executes jobs one at a time; a deeper queue only makes the dispatch-time
             # expectations stale and keeps files unverifiable because writes are always in flight.
             self.max_jobs_per_worker = test_config.get('max_jobs_per_worker', MAX_JOBS_PER_WORKER)
+            self.min_verified_read_ratio = test_config.get('min_verified_read_ratio', MIN_VERIFIED_READ_RATIO)
             # When/if a client disconnects we'll put any unfinished work in here,
             # get_next_job() will return work from here as well.
             self._work_to_requeue = []
@@ -262,10 +266,23 @@ class Controller(object):
             self.logger.warning(f"Thread {self._server_thread.name} did not stop within {THREAD_JOIN_TIMEOUT}s")
         if self._journal:
             self._journal.close()
+        self._check_read_coverage()
+        checks = self._dir_tree.read_checks
         self.logger.info(
             f"Run summary: {self.test_stats['total']} operations, "
             f"{self.test_stats['success']['total']} succeeded, {self.test_stats['failed']['total']} failed, "
-            f"{self.critical_errors} critical errors")
+            f"{self.critical_errors} critical errors; successful reads: {checks['verified']} verified, "
+            f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified")
+
+    def _check_read_coverage(self):
+        """A run that verifies (almost) no data must not pass just because it found no corruption."""
+        checks = self._dir_tree.read_checks
+        reads = sum(checks.values())
+        if reads >= MIN_READS_TO_JUDGE and checks['verified'] < self.min_verified_read_ratio * reads:
+            self.logger.error(
+                f"Only {checks['verified']} of {reads} successful reads verified non-empty data, below the "
+                f"minimum ratio {self.min_verified_read_ratio}: the run checked too little to pass")
+            self.critical_errors += 1
 
 
 class AsyncControllerServer(Thread):

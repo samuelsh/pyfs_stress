@@ -140,11 +140,7 @@ def list_dir(mount_point, incoming_data, **kwargs):
 
 def delete(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
-    flock = kwargs['flock']
-    f_path = ''.join([mount_point, incoming_data['target']])
-    with open(f_path, 'rb') as fp:
-        flock.release(fp.fileno(), 0, os.path.getsize(f_path))
-    os.remove(f_path)
+    os.remove(''.join([mount_point, incoming_data['target']]))
     outgoing_data['uuid'] = incoming_data['uuid']
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data

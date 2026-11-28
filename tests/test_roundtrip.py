@@ -34,7 +34,7 @@ class Harness:
         self.client = object.__new__(dynamo.Dynamo)
         self.client.logger = logging.getLogger('client')
         self.client.mount_points = [mount_point]
-        self.client.flock = FLock(None, 'native')
+        self.client.flock = FLock('native')
 
     def dispatch(self, action, io_type='sequential'):
         data = request_action(action, logger, self.dir_tree, io_type=io_type)

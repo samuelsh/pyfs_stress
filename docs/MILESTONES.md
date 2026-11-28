@@ -12,7 +12,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M1 Data integrity verification | Done |
 | M2 Clean shutdown, strict pass/fail | Done; smoke-tested on the lab cluster |
 | M3 Process/thread model, config propagation | Done |
-| M4 Application (Redis) locking | Open |
+| M4 Application (Redis) locking | Dropped |
 | M5 State hygiene, cleanup, reproducibility | Partially done |
 
 ---
@@ -204,17 +204,32 @@ exit codes in every run. Findings and fixes:
 
 ---
 
-## M4 -- Application (Redis) locking
+## M4 -- Application (Redis) locking (dropped)
 
-- [ ] `LOCK_UN` releases the caller's lock instead of re-checking overlap
-      (currently every unlock raises `EAGAIN` and leaks the lock).
-- [ ] Shared locks are compatible with each other.
-- [ ] Atomic check-and-set (Lua script or `WATCH`/`MULTI`).
-- [ ] Define length `0` as "to EOF" (fcntl semantics) and update
-      `test_no_overlap_zero_length`.
-- [ ] Fix `delete`'s `release()` call (length/offset swapped, different fd).
-- [ ] Reconsider `EAGAIN` being benign for `write`/`truncate`: it currently
-      hides the locking breakage above.
+Removed instead of fixed (Nov 28): it had six open bugs and locked the tool
+against itself, not anything in the filesystem. Filesystem locking is tested
+with native `lockf` (NLM/SMB). `--locking` is now `native` or `off`; Redis,
+`config/redis_config.py` and the `REDIS_*` settings are gone.
+
+- [ ] Reconsider `EAGAIN` being benign for `write`/`truncate`: it was there
+      for application locking, native contention reports `LOCK_CONTENTION`.
+
+---
+
+## Verification coverage and client logging (Nov 28, after architecture review)
+
+- [x] Successful reads are counted as verified (non-empty data compared),
+      verified empty, or not verified (`DirTree.read_checks`), reported in the
+      periodic stats and the run summary.
+- [x] With at least 100 successful reads, fewer than `min_verified_read_ratio`
+      (default 0.05, `server/config.json`) verified non-empty reads is a
+      critical error. The default is a guess: calibrate it on the next lab
+      run.
+- [x] Clients send only WARNING and above over PUB/SUB (which drops silently
+      once its queue fills). DEBUG goes to a local per-process file under
+      `<DYNAMO_PATH>/logs`, cleared on deploy and copied to
+      `logs/clients/<client>/` at cleanup. Forked workers no longer inherit
+      the parent's PUB handler.
 
 ---
 
@@ -225,10 +240,12 @@ exit codes in every run. Findings and fixes:
 - [ ] Fix `_nids` bookkeeping (`mkdir_request` pops the ID immediately, so
       `get_random_dir()` never returns anything) and
       `get_random_dir_files()` (reads the never-filled `files` list).
-- [~] Remove dead code: done for `server/controller.py` and the CSV writer
-      queue. Open: `server/CSVWriter.py`, `build_recursive_tree`,
-      `read_direct`/`write_direct`, the `treelib` dependency, `argparse` in
-      `requirements.txt`. Pin dependency versions.
+- [~] Remove dead code: done for `server/controller.py`, the CSV writer
+      queue, `rpc/` and the `treelib`, `rpyc`, `redis` and `argparse`
+      requirements. Dependencies are pinned to major-version ranges (exact
+      pins would break the Python 3.9 CI job, e.g. pytest 9 needs 3.10).
+      Open: `server/CSVWriter.py`, `build_recursive_tree`,
+      `read_direct`/`write_direct`.
 - [ ] Journal: record results as well as requests, millisecond timestamps,
       mark re-queued jobs. Document that `--seed` does not make runs
       reproducible on its own (async timing, unseeded client choices).

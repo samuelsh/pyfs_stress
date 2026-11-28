@@ -38,6 +38,9 @@ class Collector:
         self.logger.info(f"Total file operations succeeded: {test_stats['success']['total']}")
         self.logger.info(f"Total file operations failed: {test_stats['failed']['total']}")
         self.logger.info(f"Critical errors: {controller.critical_errors}")
+        checks = controller.dir_tree.read_checks
+        self.logger.info(f"Successful reads: {checks['verified']} verified, {checks['verified_empty']} verified empty, "
+                         f"{checks['skipped']} not verified")
         self.logger.info("=== Successful operations stats ===")
         for k, v in test_stats['success'].items():
             if k != 'total':

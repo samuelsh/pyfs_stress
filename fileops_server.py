@@ -15,11 +15,9 @@ import shlex
 import socket
 import sys
 import errno
-import redis
 import config
 from multiprocessing import Event
 from multiprocessing import Process
-from config.redis_config import redis_config
 from logger.pubsub_logger import SUBLogger
 from logger.server_logger import ConsoleLogger
 from server.async_controller import Controller
@@ -85,7 +83,7 @@ def get_args():
     parser.add_argument('--tenants', action="store_true", help="Enable MultiTenancy")
     parser.add_argument('-m', '--mtype', type=str, default='nfs3', choices=['nfs3', 'nfs4', 'nfs4.1', 'smb1', 'smb2',
                                                                             'smb3'], help='Mount type')
-    parser.add_argument('-l', '--locking', type=str, help='Locking Type', choices=['native', 'application', 'off'],
+    parser.add_argument('-l', '--locking', type=str, help='Locking Type', choices=['native', 'off'],
                         default="native")
     parser.add_argument('--seed', type=int, default=None,
                         help="Random seed for reproducibility. Logged at startup.")
@@ -178,6 +176,7 @@ def deploy_clients(clients, access):
                                  access['password'], key_filename=priv_key_path)
         logger.info(f"Deploying to {client}")
         ShellUtils.run_shell_remote_command_no_exception(client, 'mkdir -p {}'.format(config.DYNAMO_PATH))
+        ShellUtils.run_shell_remote_command_no_exception(client, 'rm -rf {}/logs'.format(config.DYNAMO_PATH))
         for subdir in ('client', 'config', 'logger', 'utils'):
             ShellUtils.run_shell_command('rsync',
                                          '-avz {} {}:{}'.format(subdir, client, config.DYNAMO_PATH))
@@ -195,15 +194,10 @@ def deploy_clients(clients, access):
 def client_environment(controller_ip):
     """Settings clients must share with the controller. Clients read them from their environment at import time and
     remote SSH sessions do not inherit ours, so they are passed explicitly."""
-    redis_host = redis_config['host']
-    if redis_host in ('localhost', '127.0.0.1'):
-        redis_host = controller_ip
     return {
         'CTRL_MSG_PORT': config.CTRL_MSG_PORT,
         'PUBSUB_LOGGER_PORT': config.PUBSUB_LOGGER_PORT,
         'MAX_WORKERS_PER_CLIENT': config.MAX_WORKERS_PER_CLIENT,
-        'REDIS_SERVER': redis_host,
-        'REDIS_PORT': redis_config['port'],
     }
 
 
@@ -291,6 +285,13 @@ def cleanup(clients=None):
         for client in clients:
             logger.info(f"{client}: Killing workers")
             ShellUtils.run_shell_remote_command_no_exception(client, KILL_CLIENTS_CMD)
+            logger.info(f"{client}: Fetching client debug logs to logs/clients/{client}")
+            os.makedirs(os.path.join('logs', 'clients', client), exist_ok=True)
+            try:
+                ShellUtils.run_shell_command('rsync', '-az {}:{}/logs/ logs/clients/{}/'.format(
+                    client, config.DYNAMO_PATH, client))
+            except Exception as e:
+                logger.warning(f"{client}: failed to fetch client logs: {e}")
             logger.info(f"{client}: Unmounting")
             ShellUtils.run_shell_remote_command_no_exception(client, 'sudo umount -fl /mnt/{}'.format('VFS*'))
             logger.info(f"{client}: Removing mountpoint folder/s")
@@ -323,12 +324,6 @@ def main():
                              test_config['access']['server']['password'],
                              key_filename=priv_key_path)
 
-    if args.locking == 'application':
-        logger.info("Flushing locking DB")
-        locking_db = redis.StrictRedis(**redis_config)
-        locking_db.flushdb()
-    else:
-        logger.info(f"Locking mode is '{args.locking}', skipping Redis")
     logger.info("Starting SUB Logger process")
     sub_logger_process = Process(target=run_sub_logger, name="sub_logger",
                                  args=(socket.gethostbyname(socket.gethostname()), stop_event))

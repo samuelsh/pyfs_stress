@@ -57,7 +57,7 @@ class FakeClient(threading.Thread):
         self.worker = object.__new__(dynamo.Dynamo)
         self.worker.logger = logging.getLogger(name)
         self.worker.mount_points = [mount_point]
-        self.worker.flock = FLock(None, 'native')
+        self.worker.flock = FLock('native')
 
     def run(self):
         context = zmq.Context()
@@ -153,6 +153,25 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir):
     assert not controller._server_thread.is_alive()
     assert controller.test_stats['total'] > 200
     assert controller.critical_errors == 0
+    checks = controller.dir_tree.read_checks
+    assert checks['verified'] > 0
+    assert sum(checks.values()) == controller.test_stats['success']['read']
+
+
+@pytest.mark.parametrize("checks, expected_critical", [
+    ({'verified': 4, 'skipped': 96}, 1),  # below 5% of 100 reads
+    ({'verified': 5, 'verified_empty': 95}, 0),
+    ({'verified': 0, 'skipped': 99}, 0),  # too few reads to judge
+])
+def test_run_fails_when_too_few_reads_are_verified(checks, expected_critical):
+    controller = object.__new__(Controller)
+    controller.logger = logging.getLogger('test')
+    controller._dir_tree = DirTree()
+    controller._dir_tree.read_checks.update(checks)
+    controller.min_verified_read_ratio = 0.05
+    controller.critical_errors = 0
+    controller._check_read_coverage()
+    assert controller.critical_errors == expected_critical
 
 
 def test_strict_mode_stops_run_on_detected_corruption(run_dir):

@@ -1,9 +1,5 @@
-redis
-xxhash
-pexpect
-rpyc
-pyzmq
-treelib
-paramiko
-argparse
-pytest
+pyzmq>=26,<28
+xxhash>=3.4,<5
+paramiko>=3.4,<5
+pexpect>=4.9,<5
+pytest>=8,<10

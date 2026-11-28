@@ -1,9 +1,8 @@
 import xxhash
 import random
+from collections import Counter
 
 import uuid
-
-import treelib
 
 from utils.shell_utils import StringUtils
 
@@ -59,6 +58,7 @@ class DirTree(object):
             self.file_names = StringUtils.random_string_generator()
         self._nids = {}
         self.synced_nodes = {}
+        self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
 
     def append_node(self):
         directory = Directory(self.file_names)

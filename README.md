@@ -19,8 +19,9 @@ Useful for anyone developing a new filesystem or testing an existing one.
 - NFS (v3, v4, v4.1) and SMB (v1, v2, v3) mounts
 - Filesystem operations: `mkdir`, `list`, `delete`, `touch`, `stat`, `read`, `write`, `rename`, `move`, `truncate`
 - Random and sequential reads/writes
-- NFS advisory file locking (native `fcntl` and Redis-backed application locks)
-- Centralized PUB/SUB logging across all clients
+- NFS advisory file locking (native `fcntl`)
+- Client warnings and errors forwarded live to the controller over PUB/SUB; per-client DEBUG logs are
+  copied to `logs/clients/<client>/` at the end of the run
 - Configurable workloads and weighted operation profiles (JSON)
 - Reproducible runs via `--seed` and operation journaling (JSONL)
 - Fail-fast mode via `--strict`
@@ -43,7 +44,7 @@ Useful for anyone developing a new filesystem or testing an existing one.
 | `server/`          | Controller, async job dispatch, response validation |
 | `client/`          | Client worker (dynamo), mounter, file operations    |
 | `tree/`            | Thread-safe in-memory DirTree for expected state    |
-| `config/`          | Ports, paths, Redis settings (all env-configurable) |
+| `config/`          | Ports and paths (all env-configurable)              |
 | `logger/`          | ZMQ PUB/SUB and console loggers                    |
 | `utils/`           | SSH, IP, shell, filesystem utilities                |
 | `io_tools/`        | Standalone I/O micro-benchmarks and stress scripts  |
@@ -52,8 +53,7 @@ Useful for anyone developing a new filesystem or testing an existing one.
 
 ## Requirements
 
-- Python 3.10+
-- Redis server (for application-level byte-range locking)
+- Python 3.9+
 - Passwordless SSH between controller and clients
 
 ## Quick Start
@@ -88,7 +88,7 @@ usage: fileops_server.py [-h] [-c CLIENTS [CLIENTS ...]] [-e EXPORT]
                          [--start_vip START_VIP] [--end_vip END_VIP]
                          [--tenants]
                          [-m {nfs3,nfs4,nfs4.1,smb1,smb2,smb3}]
-                         [-l {native,application,off}]
+                         [-l {native,off}]
                          [--seed SEED] [--strict] [--duration SECONDS]
                          [--mount_options OPTIONS]
                          cluster
@@ -120,12 +120,18 @@ corruption or false `ENOENT`, so keep `lookupcache=none` unless that is what you
 | Code | Meaning |
 |------|---------|
 | `0` | Run finished with no critical errors |
-| `1` | Critical errors detected (data corruption, unexpected `ENOENT`, unexpected error codes) |
+| `1` | Critical errors detected (data corruption, unexpected `ENOENT`, unexpected error codes), or too few reads verified |
 | `2` | Controller crashed or exited abnormally |
 | `130` | Interrupted with Ctrl+C |
 
 A critical error is logged to `logs/controller_error.log`. Without `--strict` the run continues and
 exits with `1` at the end; with `--strict` it stops at the first critical error.
+
+Reads are only verified when no data mutation of the file overlapped them. The run summary reports
+successful reads as verified (non-empty data compared), verified empty, and not verified. Once a run has
+at least 100 successful reads, fewer than `min_verified_read_ratio` (default `0.05`, set in
+`server/config.json`) verified non-empty reads count as a critical error: a run that checked almost
+nothing does not pass.
 
 ## Configuration
 
@@ -142,13 +148,10 @@ Default values match the original QA lab setup; override them for your environme
 | `DYNAMO_PATH` | `~/pyfs_stress_client` | Remote deployment path |
 | `DYNAMO_BIN_PATH` | `~/pyfs_stress_client/client/dynamo_starter.py` | Remote client binary |
 | `CLIENT_MOUNT_POINT` | `/mnt/test_workdir` | Client mount point |
-| `REDIS_SERVER` | `localhost` | Redis host for app locking. Clients are given the controller's IP when it is `localhost`, so Redis must listen on that address |
-| `REDIS_PORT` | `6379` | Redis port |
 | `SSH_PATH` | `ssh` | SSH binary path |
 
-See `config/__init__.py` and `config/redis_config.py` for the full list. `CTRL_MSG_PORT`,
-`PUBSUB_LOGGER_PORT`, `MAX_WORKERS_PER_CLIENT`, `REDIS_SERVER` and `REDIS_PORT` are passed to the
-clients on their command line; set them on the controller only.
+See `config/__init__.py` for the full list. `CTRL_MSG_PORT`, `PUBSUB_LOGGER_PORT` and
+`MAX_WORKERS_PER_CLIENT` are passed to the clients on their command line; set them on the controller only.
 
 ## Running Tests
 
@@ -157,7 +160,7 @@ source .venv/bin/activate
 pytest tests/ -v
 ```
 
-Tests run automatically on push/PR via GitHub Actions (Python 3.10, 3.11, 3.12).
+Tests run automatically on push/PR via GitHub Actions (Python 3.9 through 3.14).
 
 ## System Requirements
 

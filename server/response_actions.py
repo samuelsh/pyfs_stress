@@ -119,11 +119,11 @@ def stat_success(logger, incoming_message, dir_tree, request):
 
 def read_success(logger, incoming_message, dir_tree, request):
     _, rfile = _lookup(dir_tree, request['target'])
-    if rfile is None:
-        return False
-    if not request.get('verify_data') or rfile.write_gen != request['wgen']:
+    if rfile is None or not request.get('verify_data') or rfile.write_gen != request['wgen']:
         logger.debug(f"Read of {request['target']} overlapped a data mutation, not verifying")
+        dir_tree.read_checks['skipped'] += 1
         return False
+    dir_tree.read_checks['verified' if request['chunk_size'] else 'verified_empty'] += 1
     if incoming_message['data']['hash'] != request['hash']:
         logger.error(
             f"Hash mismatch on Read! File {request['target']} "

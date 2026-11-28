@@ -48,7 +48,7 @@ def get_args():
                                                                                'smb3'], default="nfs3")
     parser.add_argument('--start_vip', type=str, help="Start VIP address range")
     parser.add_argument('--end_vip', type=str, help="End VIP address range")
-    parser.add_argument('-l', '--locking', type=str, help='Locking Type', choices=['native', 'application', 'off'],
+    parser.add_argument('-l', '--locking', type=str, help='Locking Type', choices=['native', 'off'],
                         default="native")
     parser.add_argument('--mount_options', type=str, default='', help="Extra comma separated NFS mount options")
     args = parser.parse_args()
