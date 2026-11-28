@@ -93,7 +93,7 @@ usage: fileops_server.py [-h] [-c CLIENTS [CLIENTS ...]] [-e EXPORT]
                          [-m {nfs3,nfs4,nfs4.1,smb1,smb2,smb3}]
                          [-l {native,off}]
                          [--seed SEED] [--strict] [--duration SECONDS]
-                         [--mount_options OPTIONS]
+                         [--lookupcache {none,pos,all}] [--mount_options OPTIONS]
                          cluster
 
 positional arguments:
@@ -111,12 +111,15 @@ optional arguments:
   --seed                Random seed for reproducibility
   --strict              Fail fast on first unexpected filesystem error
   --duration            Stop the run after this many seconds
-  --mount_options       Extra NFS mount options for clients (default: lookupcache=none)
+  --lookupcache         NFS lookup cache mode (default: none)
+  --mount_options       Extra NFS mount options for clients
 ```
 
-Verification assumes every mount sees the same namespace. With the NFS lookup cache enabled, a
-mount can resolve a name to a renamed or deleted file for up to `acdirmax` seconds and report false
-corruption or false `ENOENT`, so keep `lookupcache=none` unless that is what you are testing.
+Verification assumes every mount sees the same namespace. With the NFS lookup cache enabled
+(`--lookupcache pos` or `all`, the kernel default), a mount can resolve a name to a renamed or
+deleted file for up to `acdirmax` seconds and report false corruption or false `ENOENT`. The
+default `none` is stricter than what customers usually run; use the cache only when that is what
+you are testing.
 
 ### Exit codes
 

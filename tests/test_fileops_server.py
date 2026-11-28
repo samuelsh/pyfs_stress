@@ -35,9 +35,10 @@ class TestGetArgs:
         monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c'])
         assert get_args().mount_options == 'lookupcache=none'
 
-    def test_mount_options_can_be_cleared(self, monkeypatch):
-        monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c', '--mount_options', ''])
-        assert get_args().mount_options == ''
+    def test_lookupcache_combines_with_extra_mount_options(self, monkeypatch):
+        monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c', '--lookupcache', 'all',
+                                         '--mount_options', 'actimeo=0'])
+        assert get_args().mount_options == 'lookupcache=all,actimeo=0'
 
     def test_duration_is_int(self, monkeypatch):
         monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c', '--duration', '300'])

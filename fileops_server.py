@@ -25,8 +25,6 @@ from tree import dirtree
 from utils import ssh_utils
 from utils.shell_utils import ShellUtils
 
-DEFAULT_NFS_MOUNT_OPTIONS = "lookupcache=none"
-
 stop_event = Event()
 logger = ConsoleLogger(__name__).logger
 
@@ -91,12 +89,14 @@ def get_args():
                         help="Fail fast on first unexpected filesystem error")
     parser.add_argument('--duration', type=int, default=None,
                         help="Stop the run after this many seconds (default: run until stopped)")
-    parser.add_argument('--mount_options', type=str, default=DEFAULT_NFS_MOUNT_OPTIONS,
-                        help="Extra comma separated NFS mount options for clients (default: %(default)s). "
-                             "Verification assumes all mounts see the same namespace; with the NFS lookup cache "
-                             "enabled a mount can resolve a name to a renamed/deleted file for up to acdirmax "
-                             "seconds and report false corruption")
+    parser.add_argument('--lookupcache', type=str, default='none', choices=['none', 'pos', 'all'],
+                        help="NFS lookup cache mode (default: %(default)s). Verification assumes all mounts see the "
+                             "same namespace; with the cache enabled a mount can resolve a name to a renamed/deleted "
+                             "file for up to acdirmax seconds and report false corruption")
+    parser.add_argument('--mount_options', type=str, default='',
+                        help="Extra comma separated NFS mount options for clients")
     args = parser.parse_args()
+    args.mount_options = ','.join(filter(None, ['lookupcache=' + args.lookupcache, args.mount_options]))
     return args
 
 

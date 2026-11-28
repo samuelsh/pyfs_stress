@@ -359,13 +359,20 @@ data that follows files through namespace changes; raw data integrity under
 load is left to fio/vdbench running alongside. From the follow-up
 architecture review (Nov 28), not started.
 
-- [ ] Check whether vdbench, with a file system definition shared across
-      hosts and validation on, already covers these scenarios (about an
-      hour). If it refuses validation on shared files, that confirms the gap.
-- [ ] Decide `lookupcache`: either document that the tool tests a stricter
-      setup than customers run (`lookupcache=none`), or add a second profile
-      with the default cache where name checks only apply after the cache
-      window.
+- [x] vdbench does not cover this (user guide 5.04.07): with `shared=yes`
+      each host uses only every n-th file, so hosts never touch the same
+      file; data validation is not allowed with `fileio=shared`; and there
+      is no rename or move operation (mkdir, rmdir, create, delete, open,
+      close, read, write, access, getattr, setattr). Worth borrowing:
+      journal recovery to re-validate after a crash, which is the failover
+      item below.
+- [x] `--lookupcache {none,pos,all}`, default `none`, documented as stricter
+      than what customers run. `--mount_options` now only adds extra
+      options.
+- [ ] With `--lookupcache pos/all`, name checks are still exact, so cache
+      windows report false `ENOENT` and corruption. Relax them (only check
+      a name after `acdirmax` has passed since it last changed) if
+      cache-enabled runs are wanted.
 - [ ] Model files by stable ID instead of name. Paths are hard-wired to
       `/<dir>/<file>` (`split_target`, the client's `split('/')[1]` in
       rename, directories keyed by name hash). Target: each file has an ID
