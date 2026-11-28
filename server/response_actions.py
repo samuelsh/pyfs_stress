@@ -35,6 +35,12 @@ def _lookup(dir_tree, target):
     return node, node.data.get_file_by_name(file_name)
 
 
+def involved_files(dir_tree, request):
+    """Tracked files a request operates on (a rename over an existing file involves both)."""
+    targets = [request['target']] + ([request['rename_dest']] if 'rename_source' in request else [])
+    return [f for f in (_lookup(dir_tree, t)[1] for t in targets) if f is not None]
+
+
 def generic_error_handler(logger, incoming_message):
     """Log an unexpected error. Returns True to signal a critical failure."""
     logger.error(

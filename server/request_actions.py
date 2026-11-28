@@ -3,6 +3,9 @@ Request builders. Besides the fields the client needs, every request records wha
 dispatch time ('verify_exists', 'ns_gen', 'ns_quiet', 'hgen', 'handles_quiet', 'verify_data', 'wgen', 'src_state').
 Response handlers compare
 against this snapshot instead of timestamps, so verification does not depend on client clocks.
+
+Files are picked with Directory.get_random_file(), which skips files that already have an operation in flight unless
+they are contended (hot). For all other files the snapshot is exact; the race fields only matter for hot files.
 """
 from utils import shell_utils
 

@@ -7,6 +7,10 @@ import uuid
 from utils.shell_utils import StringUtils
 
 EMPTY_HASH = xxhash.xxh64(b'').intdigest()
+# Share of file picks that go to a directory's hot files. Only hot files take overlapping operations; every other
+# file has at most one operation in flight, so its expected state is exact when a request is dispatched.
+CONTENDED_OP_RATIO = 0.2
+HOT_FILES_PER_DIR = 4
 
 
 def name_hash(name):
@@ -59,9 +63,10 @@ class DirTree(object):
         self._nids = {}
         self.synced_nodes = {}
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
+        self.contended_op_ratio = CONTENDED_OP_RATIO
 
     def append_node(self):
-        directory = Directory(self.file_names)
+        directory = Directory(self.file_names, self.contended_op_ratio)
         name = directory.name
         nid = name_hash(name)
         self._nids[nid] = name
@@ -178,8 +183,10 @@ def build_recursive_tree(tree, base, depth, width):
 
 
 class Directory(object):
-    def __init__(self, file_names_generator):
+    def __init__(self, file_names_generator, contended_op_ratio=0):
         self.file_names_generator = file_names_generator
+        self.contended_op_ratio = contended_op_ratio
+        self.hot = []  # contended files, refilled by touch as names are deleted or renamed away
         self._name = StringUtils.get_random_string_nospec(64)
         self.ondisk = False
         self.checksum = 0
@@ -195,6 +202,11 @@ class Directory(object):
     def touch(self):
         new_file = File(self.file_names_generator)
         self.files_dict[name_hash(new_file.name)] = new_file
+        if self.contended_op_ratio:
+            self.hot = [f for f in self.hot if not f.ns_gen]
+            if len(self.hot) < HOT_FILES_PER_DIR:
+                new_file.contended = True
+                self.hot.append(new_file)
         return new_file.name
 
     def get_file_by_name(self, name):
@@ -204,10 +216,15 @@ class Directory(object):
             return None
 
     def get_random_file(self):
+        """A random file that may take another operation now, or None. Must be called before any bookkeeping on the
+        file: a busy pick is dropped, not retried."""
+        if self.hot and random.random() < self.contended_op_ratio:
+            return random.choice(self.hot)
         try:
-            return random.choice(list(self.files_dict.values()))
+            f = random.choice(list(self.files_dict.values()))
         except IndexError:
             return None
+        return None if f.busy and not f.contended else f
 
     def get_random_files(self, f_number=10):
         try:
@@ -253,6 +270,8 @@ class File(object):
         self.modify_time = None
         self.ondisk = False
         self.size = 0
+        self.busy = 0  # dispatched jobs involving this file that have no result yet
+        self.contended = False  # may take overlapping operations, which the race bookkeeping below accounts for
         # Verification bookkeeping. Updated by the controller when a request is dispatched and when its
         # response arrives, so checks never depend on client clocks.
         self.write_gen = 0  # bumped on every dispatched data mutation (write, truncate, rename_exist onto it)

@@ -120,18 +120,35 @@ corruption or false `ENOENT`, so keep `lookupcache=none` unless that is what you
 | Code | Meaning |
 |------|---------|
 | `0` | Run finished with no critical errors |
-| `1` | Critical errors detected (data corruption, unexpected `ENOENT`, unexpected error codes), or too few reads verified |
+| `1` | Critical errors detected (data corruption, unexpected `ENOENT`, unexpected error codes, hung jobs), or too few reads verified |
 | `2` | Controller crashed or exited abnormally |
 | `130` | Interrupted with Ctrl+C |
 
 A critical error is logged to `logs/controller_error.log`. Without `--strict` the run continues and
 exits with `1` at the end; with `--strict` it stops at the first critical error.
 
-Reads are only verified when no data mutation of the file overlapped them. The run summary reports
-successful reads as verified (non-empty data compared), verified empty, and not verified. Once a run has
-at least 100 successful reads, fewer than `min_verified_read_ratio` (default `0.05`, set in
-`server/config.json`) verified non-empty reads count as a critical error: a run that checked almost
-nothing does not pass.
+The controller sends at most one operation at a time per file (a rename over an existing file holds
+both), so it knows exactly what each read should return. Same-file races come from a few hot files per
+directory (4) that do take overlapping operations; `contended_op_ratio` of file picks go to them. On hot
+files, reads that overlapped a data mutation are not verified, and errors are critical only when no
+racing operation explains them.
+
+The run summary reports successful reads as verified (non-empty data compared), verified empty, and not
+verified. Once a run has at least 100 successful reads, fewer than `min_verified_read_ratio` verified
+non-empty reads count as a critical error: a run that checked almost nothing does not pass.
+
+A worker whose job has been outstanding longer than `job_deadline_s` (a hung operation, e.g. on a hard
+NFS mount, or a dead client) is reported once as a critical error and gets no new work until its overdue
+jobs finish.
+
+Optional keys in `server/config.json`:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `contended_op_ratio` | `0.2` | Share of file picks that go to hot files. `0` disables same-file overlap |
+| `min_verified_read_ratio` | `0.05` | Minimum share of successful reads that verify non-empty data |
+| `job_deadline_s` | `300` | Seconds before an outstanding job counts as hung |
+| `max_jobs_per_worker` | `4` | Jobs queued per client worker |
 
 ## Configuration
 

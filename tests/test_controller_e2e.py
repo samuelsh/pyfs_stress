@@ -22,8 +22,10 @@ import dynamo  # noqa: E402
 import fileops_server  # noqa: E402
 import response_actions as client_actions  # noqa: E402
 from locking import FLock  # noqa: E402
-from server.async_controller import AsyncControllerServer, Controller  # noqa: E402
+from server import async_controller  # noqa: E402
+from server.async_controller import AsyncControllerServer, Controller, Job  # noqa: E402
 from server.collector import Collector  # noqa: E402
+from server.response_actions import involved_files  # noqa: E402
 from tree.dirtree import DirTree  # noqa: E402
 
 WORKLOAD = {
@@ -97,12 +99,12 @@ def run_dir(tmp_path, monkeypatch):
             handler.close()
 
 
-def start_controller(run_dir, n_clients, strict, tamper=None):
+def start_controller(run_dir, n_clients, strict, tamper=None, **config):
     port = free_port()
     stop_event = threading.Event()
     ready = threading.Event()
     ready.set()
-    controller = Controller(stop_event, DirTree(), {'workload': 'e2e', '_strict': strict}, ready, port=port)
+    controller = Controller(stop_event, DirTree(), dict(config, workload='e2e', _strict=strict), ready, port=port)
     controller.max_jobs_per_worker = 4
     clients_stop = threading.Event()
     clients = [FakeClient(port, str(run_dir / 'mnt'), clients_stop, f"fake{i}", tamper) for i in range(n_clients)]
@@ -141,8 +143,18 @@ def test_server_thread_forwards_every_message_and_stops():
     context.term()
 
 
-def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir):
-    controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=4, strict=False)
+@pytest.mark.parametrize("contended_op_ratio", [0, 0.5])
+def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkeypatch, contended_op_ratio):
+    overlapped = []
+
+    def checked_involved_files(dir_tree, request):
+        files = involved_files(dir_tree, request)
+        overlapped.extend(f for f in files if f.busy and not f.contended)
+        return files
+
+    monkeypatch.setattr(async_controller, 'involved_files', checked_involved_files)
+    controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=4, strict=False,
+                                                                        contended_op_ratio=contended_op_ratio)
     try:
         assert wait_for(lambda: controller.test_stats['success']['read'] > 50, timeout=30)
     finally:
@@ -156,6 +168,61 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir):
     checks = controller.dir_tree.read_checks
     assert checks['verified'] > 0
     assert sum(checks.values()) == controller.test_stats['success']['read']
+    assert not overlapped, "an exclusive file was dispatched while another job on it was in flight"
+    directories = [controller.dir_tree.get_dir_by_name(n).data for n in controller.dir_tree.synced_nodes.values()]
+    assert any(d.hot for d in directories) == bool(contended_op_ratio)
+    pending = [job for work in controller.client_workers.values() for job in work.values()]
+    held = sum(f.busy for d in directories for f in d.files_dict.values())
+    # the stop can catch one built but undispatched job, holding at most two files
+    assert 0 <= held - sum(len(job.files) for job in pending) <= 2, "busy counts leaked"
+
+
+def _controller_with_workers(workers, deadline=300):
+    controller = object.__new__(Controller)
+    controller.logger = logging.getLogger('test')
+    controller.client_workers = workers
+    controller._stalled_workers = set()
+    controller.max_jobs_per_worker = 4
+    controller.job_deadline = deadline
+    controller._next_deadline_check = 0
+    controller.critical_errors = 0
+    controller._strict = False
+    return controller
+
+
+def _sent_job(sent_at):
+    job = Job({'action': 'write', 'data': {'target': '/d/f'}})
+    job.sent_at = sent_at
+    return job
+
+
+def test_overdue_worker_is_reported_once_and_skipped_until_it_recovers():
+    now = [1000.0]
+    hung, late = _sent_job(0), _sent_job(1)
+    controller = _controller_with_workers({b'w1': {hung.id: hung, late.id: late}, b'w2': {}})
+    controller._clock = lambda: now[0]
+    controller._check_deadlines()
+    assert controller.critical_errors == 1
+    assert controller._get_next_worker_id() == b'w2'
+    controller.client_workers[b'w2'] = {j.id: j for j in (_sent_job(now[0]) for _ in range(4))}
+    assert controller._get_next_worker_id() is None, "a stalled worker must get no work even with free slots"
+    now[0] += 5
+    controller._check_deadlines()
+    assert controller.critical_errors == 1, "one report per stall, not per job or per check"
+    controller.client_workers[b'w1'].clear()
+    controller.client_workers[b'w2'].clear()
+    now[0] += 5
+    controller._check_deadlines()
+    assert controller._stalled_workers == set()
+    assert controller._get_next_worker_id() in (b'w1', b'w2')
+
+
+def test_jobs_within_deadline_are_not_reported():
+    job = _sent_job(990)
+    controller = _controller_with_workers({b'w1': {job.id: job}}, deadline=300)
+    controller._clock = lambda: 1000.0
+    controller._check_deadlines()
+    assert controller.critical_errors == 0 and controller._get_next_worker_id() == b'w1'
 
 
 @pytest.mark.parametrize("checks, expected_critical", [

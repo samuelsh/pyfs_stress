@@ -231,6 +231,33 @@ with native `lockf` (NLM/SMB). `--locking` is now `native` or `off`; Redis,
       `logs/clients/<client>/` at cleanup. Forked workers no longer inherit
       the parent's PUB handler.
 
+## One operation per file, hot files, job deadlines (Nov 28)
+
+The race bookkeeping kept growing a flag per race found on the lab cluster and each
+fix verified less. Instead the controller no longer creates the races on most
+files.
+
+- [x] `File.busy` counts jobs in flight per file (the controller marks
+      `involved_files` when a job is built and releases them when its result
+      is processed; `rename_exist` holds source and destination).
+      `Directory.get_random_file()` drops busy picks, so a non-hot file never
+      has two operations in flight and its dispatch-time snapshot is exact.
+- [x] Same-file races are kept on purpose: up to 4 hot files per directory
+      (`File.contended`) take overlapping operations, and
+      `contended_op_ratio` (default 0.2) of picks go to them. Deleted or
+      renamed hot names leave the hot set and touch refills it. The existing
+      race bookkeeping (`write_gen`, `ns_gen`, `handle_gen`, ...) stays and
+      now only matters for hot files.
+- [x] Job deadlines: a worker with a job outstanding longer than
+      `job_deadline_s` (default 300) is one critical error and gets no new
+      work until its overdue jobs finish. Its jobs stay pending, so a late
+      result is still processed and a dead worker's files stay busy.
+- [ ] Re-check the "truncate reported success but did not take effect"
+      finding with this in place: on non-hot files a truncate can no longer
+      race a rename of the same name.
+- [ ] Calibrate `min_verified_read_ratio` now that non-hot reads are
+      skipped only after a failed mutation or a removal.
+
 ---
 
 ## M5 -- State hygiene, cleanup, reproducibility

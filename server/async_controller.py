@@ -15,7 +15,7 @@ from logger import server_logger
 from server import helpers
 from server.collector import Collector
 from server.request_actions import request_action
-from server.response_actions import response_action
+from server.response_actions import involved_files, response_action
 
 MAX_DIR_SIZE = 128 * 1024
 POLL_TIMEOUT_MS = 10
@@ -25,6 +25,10 @@ MAX_JOBS_PER_WORKER = 4
 # ponytail: uncalibrated guess, tune from real runs (config: min_verified_read_ratio)
 MIN_VERIFIED_READ_RATIO = 0.05
 MIN_READS_TO_JUDGE = 100
+# A job outstanding this long means a hung operation or a dead worker. Lab saw single operations take 137 s
+# while the cluster was degraded.
+JOB_DEADLINE_S = 300
+DEADLINE_CHECK_INTERVAL_S = 1
 
 
 __author__ = 'samuels'
@@ -42,9 +46,11 @@ def load_workload(name):
 
 
 class Job(object):
-    def __init__(self, work):
+    def __init__(self, work, files=()):
         self.id = uuid.uuid4().hex
         self.work = work
+        self.files = files  # tracked files held busy until the result is processed
+        self.sent_at = None
 
 
 class Controller(object):
@@ -116,6 +122,11 @@ class Controller(object):
             # expectations stale and keeps files unverifiable because writes are always in flight.
             self.max_jobs_per_worker = test_config.get('max_jobs_per_worker', MAX_JOBS_PER_WORKER)
             self.min_verified_read_ratio = test_config.get('min_verified_read_ratio', MIN_VERIFIED_READ_RATIO)
+            dir_tree.contended_op_ratio = test_config.get('contended_op_ratio', dir_tree.contended_op_ratio)
+            self.job_deadline = test_config.get('job_deadline_s', JOB_DEADLINE_S)
+            self._clock = time.monotonic
+            self._next_deadline_check = 0
+            self._stalled_workers = set()
             # When/if a client disconnects we'll put any unfinished work in here,
             # get_next_job() will return work from here as well.
             self._work_to_requeue = []
@@ -153,7 +164,9 @@ class Controller(object):
             request_data = request_action(action, self.logger, self._dir_tree, io_type=io_type)
             if not request_data:
                 continue
-            job = Job({'action': action, 'data': request_data})
+            job = Job({'action': action, 'data': request_data}, involved_files(self._dir_tree, request_data))
+            for f in job.files:
+                f.busy += 1
             if self._journal:
                 self._journal.record(job.id, action, request_data)
             yield job
@@ -167,16 +180,40 @@ class Controller(object):
         """Return the id of the next worker available to process work. Note
         that this will return None if no clients are available.
         """
-        # It isn't strictly necessary since we're limiting the amount of work
-        # we assign, but just to demonstrate that we're doing our own load
-        # balancing we'll find the worker with the least work
-        if self.client_workers:
-            worker_id, work = sorted(self.client_workers.items(),
-                                     key=lambda x: len(x[1]))[0]
+        candidates = [(w, work) for w, work in self.client_workers.items() if w not in self._stalled_workers]
+        if candidates:
+            worker_id, work = min(candidates, key=lambda x: len(x[1]))
             if len(work) < self.max_jobs_per_worker:
                 return worker_id
         # No worker is available. Our caller will have to handle this.
         return None
+
+    def _check_deadlines(self):
+        """A worker whose oldest job is past the deadline is reported once and gets no new work until all its
+        overdue jobs have finished. Its jobs stay pending: a late result is still processed normally."""
+        now = self._clock()
+        if now < self._next_deadline_check:
+            return
+        self._next_deadline_check = now + DEADLINE_CHECK_INTERVAL_S
+        for worker_id, work in self.client_workers.items():
+            overdue = [job for job in work.values() if now - job.sent_at > self.job_deadline]
+            if overdue and worker_id not in self._stalled_workers:
+                self._stalled_workers.add(worker_id)
+                oldest = min(overdue, key=lambda job: job.sent_at)
+                self.logger.error(
+                    f"[{worker_id}]: {len(overdue)} job(s) outstanding for more than {self.job_deadline}s, oldest "
+                    f"{oldest.work['action']} {oldest.work['data'].get('target')} sent {now - oldest.sent_at:.0f}s "
+                    f"ago: hung operation or dead worker, no new work for it")
+                self._record_critical()
+            elif not overdue and worker_id in self._stalled_workers:
+                self._stalled_workers.discard(worker_id)
+                self.logger.warning(f"[{worker_id}]: overdue jobs finished, giving it work again")
+
+    def _record_critical(self):
+        self.critical_errors += 1
+        if self._strict:
+            self.logger.error("Strict mode: stopping on critical error")
+            self.stop_event.set()
 
     def _handle_worker_message(self, worker_id, message):
         """Handle a message from the worker identified by worker_id.
@@ -193,6 +230,7 @@ class Controller(object):
             # Remove the worker so no more work gets added, and put any
             # remaining work into _work_to_requeue
             remaining_work = self.client_workers.pop(worker_id, {})
+            self._stalled_workers.discard(worker_id)
             self._work_to_requeue.extend(remaining_work.values())
             self.logger.info(f'[{worker_id}]: disconnect, {len(remaining_work)} jobs re-queued')
         elif message['message'] == 'job_done':
@@ -220,11 +258,10 @@ class Controller(object):
         except Exception:
             self.logger.exception(f"[{worker_id}]: failed to process result of job {job.id}: {formatted_message}")
             is_critical = True
+        for f in job.files:
+            f.busy -= 1
         if is_critical:
-            self.critical_errors += 1
-            if self._strict:
-                self.logger.error("Strict mode: stopping on critical error")
-                self.stop_event.set()
+            self._record_critical()
 
     def _process_incoming_messages(self):
         while not self._incoming_message_queue.empty():
@@ -247,11 +284,13 @@ class Controller(object):
                     # incoming messages.
                     self._process_incoming_messages()
                     self._collector.maybe_report(self)
+                    self._check_deadlines()
                     next_worker_id = self._get_next_worker_id()
                     if not next_worker_id:
                         time.sleep(0.1)
                 if next_worker_id is None:
                     break
+                job.sent_at = self._clock()
                 self.client_workers[next_worker_id][job.id] = job
                 self._outgoing_message_queue.put((next_worker_id, job.id, job.work))
         except KeyboardInterrupt:

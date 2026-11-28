@@ -2,7 +2,7 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from tree.dirtree import DirTree, Directory, File
+from tree.dirtree import HOT_FILES_PER_DIR, DirTree, Directory, File
 
 
 def test_append_and_get_size():
@@ -109,6 +109,39 @@ def test_file_removal_starts_empty_unverified_incarnation():
     f.end_write(True)
     assert f.ns_quiet
     assert not f.verifiable, "a write dispatched while the removal was in flight is ambiguous"
+
+
+def test_busy_file_is_not_picked_unless_contended():
+    d = Directory(iter(['only']))
+    d.touch()
+    f = d.get_file_by_name('only')
+    assert d.get_random_file() is f
+    f.busy = 1
+    assert all(d.get_random_file() is None for _ in range(50))
+    f.contended = True
+    assert d.get_random_file() is f
+
+
+def test_hot_files_are_capped_and_refilled_after_removal():
+    d = Directory(iter(f'f{i}' for i in range(20)), contended_op_ratio=1)
+    for _ in range(HOT_FILES_PER_DIR + 2):
+        d.touch()
+    assert len(d.hot) == HOT_FILES_PER_DIR and all(f.contended for f in d.hot)
+    assert sum(f.contended for f in d.files_dict.values()) == HOT_FILES_PER_DIR
+    for f in d.files_dict.values():
+        f.busy = 1
+    assert d.get_random_file() in d.hot  # ratio 1: always a hot pick, busy or not
+    removed = d.hot[0]
+    removed.begin_remove()
+    d.touch()
+    assert removed not in d.hot and len(d.hot) == HOT_FILES_PER_DIR
+
+
+def test_no_hot_files_without_contention():
+    d = Directory(iter(['a', 'b']), contended_op_ratio=0)
+    d.touch()
+    d.touch()
+    assert d.hot == [] and not any(f.contended for f in d.files_dict.values())
 
 
 def test_directory_delete_file():
