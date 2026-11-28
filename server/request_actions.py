@@ -60,6 +60,7 @@ def mkdir_request(logger, dir_tree, **kwargs):
     new_dir = dir_tree.new_dir()
     if new_dir is None:
         return None
+    new_dir.parent.child_ops += 1
     return {'target': new_dir.path}
 
 
@@ -237,6 +238,7 @@ def rename_dir_request(logger, dir_tree, **kwargs):
     rdir = dir_tree.drained_dir()
     if not rdir:
         return None
+    rdir.parent.child_ops += 1
     return {'target': rdir.path, 'new_name': shell_utils.StringUtils.get_random_string_nospec(64),
             'verify_exists': rdir.ondisk}
 
@@ -245,6 +247,7 @@ def rmdir_request(logger, dir_tree, **kwargs):
     rdir = dir_tree.drained_dir(prefer_empty=True)
     if not rdir:
         return None
+    rdir.parent.child_ops += 1
     return {'target': rdir.path, 'verify_exists': rdir.ondisk, 'verify_empty': rdir.known_empty,
             'verify_nonempty': rdir.known_nonempty}
 

@@ -77,6 +77,11 @@ def response_action(logger, incoming_message, dir_tree, request):
         locked_dir.locked = False
     if action == 'mkdir':
         dir_tree.mkdir_finished(request['target'])
+    if action in ('mkdir',) + DIR_ACTIONS:
+        parent = dir_tree.get_dir(posixpath.dirname(request['target']))
+        if parent is not None:
+            parent.child_ops -= 1
+            parent.child_ops_done = dir_tree.seq
     if action == 'list':
         listed_dir = dir_tree.get_dir(request['target'])
         if listed_dir is not None:
@@ -132,7 +137,8 @@ def touch_success(logger, incoming_message, dir_tree, request):
 
 def list_success(logger, incoming_message, dir_tree, request):
     """Compare the listed names with every tracked file whose existence is known and that had no job in flight
-    while the list could have run. Subdirectories are not listed; '.nfs*' are NFS silly renames of open files."""
+    while the list could have run, and the listed subdirectories with the tracked ones unless one was created,
+    renamed or removed meanwhile. '.nfs*' are NFS silly renames of open files."""
     d = dir_tree.get_dir(request['target'])
     if d is None:
         return False
@@ -149,6 +155,12 @@ def list_success(logger, incoming_message, dir_tree, request):
         elif present and not f.ondisk:
             unexpected.append(f.name)
     unexpected += sorted(listed - d.unsure_names - d.renaming_to)  # never tracked here, or pruned once removed
+    if not d.child_ops and d.child_ops_done <= request['seq']:
+        expected_dirs = {name for name, c in d.children.items() if c.ondisk}
+        listed_dirs = set(incoming_message['data']['dirs'])
+        dir_tree.listed_names_checked += len(expected_dirs | listed_dirs)
+        missing += [n + '/' for n in sorted(expected_dirs - listed_dirs)]
+        unexpected += [n + '/' for n in sorted(listed_dirs - expected_dirs)]
     if not missing and not unexpected:
         return False
     logger.error(f"Listing of {request['target']} (mount {incoming_message.get('mount_point')}) differs: "

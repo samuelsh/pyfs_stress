@@ -435,8 +435,15 @@ architecture review (Nov 28), not started.
       while the listing could have run (`DirTree.seq` against
       `File.last_active`). Hot files, destinations of renames in flight,
       and names a failed write or touch may have created are skipped;
-      nothing is pruned while a listing is out. Subdirectories are not
-      compared yet. `list` is 1% of `iops_rw` and 3% of `metadata`.
+      nothing is pruned while a listing is out. Subdirectories are compared
+      too, unless a `mkdir`, `rename_dir` or `rmdir` of a direct child was
+      in flight or finished while the listing could have run. `list` is 1%
+      of `iops_rw` and 3% of `metadata`.
+- [x] **Ops on pruned hot files (found by the listing check).** A hot file
+      dropped from tracking stayed in its directory's hot list, so ops kept
+      going to it unchecked: a write recreated the name and a rename moved
+      it to a name the model never tracked. Pruning now removes it from the
+      hot list.
       First lab run (10:49): 31 listings, 470 names checked, 0 critical
       errors. Only 1,977 operations: a slow cluster phase again (truncate
       23 s, touch 0.6 s on average); listings took 0.5% of worker time.

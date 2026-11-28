@@ -373,7 +373,6 @@ def test_file_missing_from_listing_is_detected(plain):
 
 def test_unknown_file_in_listing_is_detected(plain):
     d = plain.path_of(plain.only_dir().path)
-    os.mkdir(d + '/subdir')
     open(d + '/.nfs000000001', 'w').close()  # NFS silly rename of an open, deleted file
     assert plain.run('list')[2] is False
     open(d + '/stray', 'w').close()
@@ -394,6 +393,56 @@ def test_listing_racing_a_removal_is_not_judged(plain, remove, listed_first):
     assert plain.complete(listing, list_msg) is False
     if not listed_first:
         complete_held(plain, work, held, remove_msg)
+
+
+def mkdir_under(harness, monkeypatch, parent):
+    choice = random.choice
+    with monkeypatch.context() as m:
+        m.setattr(random, 'choice', lambda seq: parent if isinstance(seq, list) and parent in seq else choice(seq))
+        return harness.dispatch('mkdir')
+
+
+@pytest.fixture
+def nested(plain, monkeypatch):
+    """plain's directory with one empty subdirectory; requests target the directory in nested.pick['dir']."""
+    plain.parent = plain.only_dir()
+    work = mkdir_under(plain, monkeypatch, plain.parent)
+    assert plain.complete(work, plain.execute(work)) is False
+    [plain.child] = plain.parent.children.values()
+    plain.pick = {'dir': plain.parent}
+    monkeypatch.setattr(plain.dir_tree, 'get_random_dir', lambda: plain.pick['dir'])
+    return plain
+
+
+def test_subdirectories_are_compared(nested):
+    assert nested.run('list')[2] is False
+    os.mkdir(nested.path_of(nested.parent.path + '/stray'))
+    assert nested.run('list')[2] is True
+    os.rmdir(nested.path_of(nested.parent.path + '/stray'))
+    os.rmdir(nested.path_of(nested.child.path))
+    assert nested.run('list')[2] is True
+
+
+@pytest.mark.parametrize('action', ['mkdir', 'rename_dir', 'rmdir'])
+@pytest.mark.parametrize('listed_first', [True, False])
+def test_listing_racing_a_subdirectory_change_is_not_judged(nested, monkeypatch, action, listed_first):
+    listing = nested.dispatch('list')
+    if action == 'mkdir':
+        work = mkdir_under(nested, monkeypatch, nested.parent)
+        held = involved(nested.dir_tree, work['data'])
+        nested.dir_tree.hold(held)
+    else:
+        nested.pick['dir'] = nested.child
+        work, held = dispatch_held(nested, action)
+    if listed_first:
+        list_msg = nested.execute(listing)
+        assert complete_held(nested, work, held, nested.execute(work)) is False
+    else:  # the change ran first and its result is still out
+        change_msg = nested.execute(work)
+        list_msg = nested.execute(listing)
+    assert nested.complete(listing, list_msg) is False
+    if not listed_first:
+        assert complete_held(nested, work, held, change_msg) is False
 
 
 def test_name_removed_during_a_listing_is_not_pruned_before_its_result(plain, monkeypatch):

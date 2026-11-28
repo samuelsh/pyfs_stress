@@ -158,6 +158,8 @@ class Directory(object):
         self.listing = 0  # lists in flight; files are not pruned meanwhile, so the list result can judge them
         self.renaming_to = set()  # destination names of renames in flight, not tracked until their result
         self.unsure_names = set()  # pruned names whose existence was unknown
+        self.child_ops = 0  # mkdir, rename_dir and rmdir of a direct subdirectory in flight
+        self.child_ops_done = 0  # DirTree.seq when the last of them finished
         self.had_files = False
         self.size = 0
         self.files_dict = {}
@@ -218,6 +220,8 @@ class Directory(object):
 
     def _drop(self, f):
         del self.files_dict[name_hash(f.name)]
+        if f in self.hot:
+            self.hot.remove(f)
         last = self._files.pop()
         if last is not f:
             self._files[f.slot] = last

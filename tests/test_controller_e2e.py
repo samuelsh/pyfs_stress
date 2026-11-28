@@ -22,7 +22,7 @@ import dynamo  # noqa: E402
 import fileops_server  # noqa: E402
 import response_actions as client_actions  # noqa: E402
 from locking import FLock  # noqa: E402
-from server import async_controller  # noqa: E402
+from server import async_controller, response_actions as server_responses  # noqa: E402
 from server.async_controller import AsyncControllerServer, Controller, Job  # noqa: E402
 from server.collector import Collector  # noqa: E402
 from server.response_actions import involved  # noqa: E402
@@ -156,6 +156,8 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
         return held
 
     monkeypatch.setattr(async_controller, 'involved', checked_involved)
+    # directories retire and new, empty ones get created, so some rmdir can succeed
+    monkeypatch.setattr(server_responses, 'MAX_FILES_PER_DIR', 40)
     controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=4, strict=False,
                                                                         contended_op_ratio=contended_op_ratio)
     try:

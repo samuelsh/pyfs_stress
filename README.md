@@ -138,8 +138,9 @@ and a directory is retired (left on disk, no longer used) after 10,000 touches. 
 lock a directory, wait until nothing beneath it is in flight, then run: after a rename every file below it
 must be found at its new path with its data; `rmdir` must succeed on a directory nothing was created in and
 fail on one known to hold a file or subdirectory. `list` compares the file names in a directory
-(subdirectories and NFS `.nfs*` files aside) with the expected ones, skipping names that had an operation
-in flight while the listing could have run and names of hot files.
+(NFS `.nfs*` files aside) with the expected ones, skipping names that had an operation in flight while the
+listing could have run and names of hot files. Subdirectory names are compared unless a subdirectory was
+created, renamed or removed meanwhile.
 
 The controller sends at most one operation at a time per file (a rename over an existing file holds
 both), so it knows exactly what each read should return. Same-file races come from a few hot files per

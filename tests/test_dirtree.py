@@ -186,6 +186,20 @@ def test_idle_removed_names_are_pruned_on_pick(monkeypatch):
     assert all(d._files[f.slot] is f for f in d.files_dict.values())
 
 
+def test_pruned_hot_file_is_not_picked_again(monkeypatch):
+    """Seen in the e2e test once listings were checked: ops kept going to a pruned hot file through the hot list,
+    recreating and renaming names the model no longer tracked."""
+    monkeypatch.setattr(dirtree, 'PRUNE_ON_PICK', 1)
+    d = Directory(iter(['hot']), contended_op_ratio=0.5)
+    d.touch()
+    f = d.get_file_by_name('hot')
+    f.ns_gen = 1  # renamed away, not recreated
+    for _ in range(50):
+        d.get_random_file()
+    assert d.get_file_by_name('hot') is None and not d.hot
+    assert all(d.get_random_file() is None for _ in range(20))
+
+
 def test_repeated_name_replaces_tracked_file():
     d = Directory(iter(['same', 'other', 'same']))
     d.touch()
