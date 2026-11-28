@@ -46,7 +46,7 @@ Useful for anyone developing a new filesystem or testing an existing one.
 |--------------------|-----------------------------------------------------|
 | `server/`          | Controller, async job dispatch, response validation |
 | `client/`          | Client worker (dynamo), mounter, file operations    |
-| `tree/`            | Thread-safe in-memory DirTree for expected state    |
+| `tree/`            | In-memory DirTree for expected state (controller thread only) |
 | `config/`          | Ports and paths (all env-configurable)              |
 | `logger/`          | ZMQ PUB/SUB and console loggers                    |
 | `utils/`           | SSH, IP, shell, filesystem utilities                |
@@ -132,6 +132,9 @@ you are testing.
 
 A critical error is logged to `logs/controller_error.log`. Without `--strict` the run continues and
 exits with `1` at the end; with `--strict` it stops at the first critical error.
+
+Directories are nested up to 3 levels below the export; about 10 of them take file operations at a time,
+and a directory is retired (left on disk, no longer used) after 10,000 touches.
 
 The controller sends at most one operation at a time per file (a rename over an existing file holds
 both), so it knows exactly what each read should return. Same-file races come from a few hot files per

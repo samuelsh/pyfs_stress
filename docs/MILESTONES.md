@@ -299,9 +299,8 @@ files.
       slower, not the controller.
 - [ ] Find out why the rename onto an existing file hung for 5+ minutes
       on the cluster (no hung-task report in `dmesg` on the lab cluster).
-- [ ] Fix `_nids` bookkeeping (`mkdir_request` pops the ID immediately, so
-      `get_random_dir()` never returns anything) and
-      `get_random_dir_files()` (reads the never-filled `files` list).
+- [x] `_nids` bookkeeping and `get_random_dir_files()`: removed with the
+      directory tree (M6).
 - [~] Remove dead code: done for `server/controller.py`, the CSV writer
       queue, `rpc/` and the `treelib`, `rpyc`, `redis` and `argparse`
       requirements. Dependencies are pinned to major-version ranges (exact
@@ -373,17 +372,22 @@ architecture review (Nov 28), not started.
       windows report false `ENOENT` and corruption. Relax them (only check
       a name after `acdirmax` has passed since it last changed) if
       cache-enabled runs are wanted.
-- [ ] Model files by stable ID instead of name. Paths are hard-wired to
-      `/<dir>/<file>` (`split_target`, the client's `split('/')[1]` in
-      rename, directories keyed by name hash). Target: each file has an ID
-      mapped to its state, each directory maps names to file IDs plus its
-      child directories. Rename moves one entry, delete removes one. Roughly
-      a rewrite of `tree/dirtree.py` and path handling, not the controller or
-      transport.
-- [ ] Wider namespace coverage, on top of the ID model: nested directories,
-      directory rename and `rmdir`, directory listings compared with the
-      expected names (minus names with operations in flight), `stat` size
-      and inode compared across mounts, hard links and symlinks if wanted.
+- [x] Directory tree instead of a flat list (Nov 28). Each `Directory` has a
+      parent and `children` by name; its path is computed from the chain and
+      targets are resolved by walking from the root, so renaming a directory
+      will be one re-keyed entry. `mkdir` creates a directory under the root
+      or an active directory, up to `MAX_DIR_DEPTH` (3) levels; at most
+      ~`MAX_ACTIVE_DIRS` (10) directories take file operations. A retired
+      directory forgets its files but stays in its parent so its
+      subdirectories still resolve. Client `rename`/`rename_exist` take any
+      depth. A stable file ID was not needed: each `File` object is already
+      an identity, rename copies the data state to the new name, and write
+      ids in the stamps tell which write a block came from.
+- [ ] Directory rename and `rmdir`.
+- [ ] Directory listings compared with the expected names (minus names with
+      operations in flight).
+- [ ] `stat` size and inode compared across mounts; hard links and symlinks
+      if wanted.
 - [ ] Re-read old data. Only ~10 directories are active and a directory is
       never checked again after 10,000 touches, so data written long ago is
       never re-read. Add slow background re-reads of retired directories.

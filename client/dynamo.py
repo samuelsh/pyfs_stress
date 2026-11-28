@@ -15,8 +15,7 @@ from locking import FLock
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 from logger import pubsub_logger
 from config import CTRL_MSG_PORT
-from response_actions import response_action, DynamoException
-from config import error_codes
+from response_actions import response_action
 
 
 def timestamp():
@@ -123,9 +122,6 @@ class Dynamo(object):
         mount_point = random.choice(self.mount_points)
         self.logger.debug(f"Incoming job: '{work['action']}' on '{work['data']['target']}' data: {work['data']}")
         try:
-            if 'None' in work['data']['target']:
-                raise DynamoException(error_codes.NO_TARGET,
-                                      "{0}".format("Target not specified", work['data']['target']))
             response = response_action(action, mount_point, work['data'],
                                        dst_mount_point=mount_point, flock=self.flock)
             if response:

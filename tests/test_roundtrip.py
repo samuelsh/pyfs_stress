@@ -4,6 +4,7 @@ Round-trip tests: server request builders -> real client operations on a temp di
 import errno
 import logging
 import os
+import posixpath
 import random
 import subprocess
 import sys
@@ -54,7 +55,8 @@ class Harness:
         return work, message, self.complete(work, message)
 
     def only_dir(self):
-        return next(iter(self.dir_tree.synced_nodes.values()))
+        [directory] = self.dir_tree.active
+        return directory
 
     def path_of(self, target):
         return self.mount_point + target
@@ -198,7 +200,7 @@ def test_rename_keeps_integrity_tracking(h):
     _, msg, critical = h.run('rename')
     assert msg['result'] == 'success' and not critical
     work = h.dispatch('read')
-    while work['data']['target'].split('/')[2] != msg['data']['rename_dest']:
+    while name_of(work) != msg['data']['rename_dest']:
         work = h.dispatch('read')
     assert work['data']['verify_data'] is True
     assert work['data']['chunk_size'] > 0
@@ -214,7 +216,7 @@ def test_rename_racing_inflight_write_is_not_verified(h):
     h.complete(write_work, h.execute(write_work))  # ...the write recreates the old name, but reports back first
     assert h.complete(rename_work, rename_msg) is False
     new_name = rename_msg['data']['rename_dest']
-    new_file = h.dir_tree.get_dir_by_name(h.only_dir()).data.get_file_by_name(new_name)
+    new_file = h.only_dir().get_file_by_name(new_name)
     assert new_file.verifiable is False
 
 
@@ -303,10 +305,10 @@ def test_request_after_dispatched_delete_does_not_expect_file(h):
 
 def test_enoent_on_synced_directory_is_detected(h):
     work = h.dispatch('list')
-    d = h.only_dir()
-    for name in os.listdir(h.path_of('/' + d)):
-        os.remove(h.path_of('/' + d + '/' + name))
-    os.rmdir(h.path_of('/' + d))
+    d = h.only_dir().path
+    for name in os.listdir(h.path_of(d)):
+        os.remove(h.path_of(d + '/' + name))
+    os.rmdir(h.path_of(d))
     assert h.complete(work, h.execute(work)) is True
 
 
@@ -400,7 +402,7 @@ def unlock_failed(msg):
 
 
 def dispatch_rename_over(harness, monkeypatch, src_name, dst_name):
-    directory = harness.dir_tree.get_dir_by_name(harness.only_dir()).data
+    directory = harness.only_dir()
     picks = iter([directory.get_file_by_name(src_name), directory.get_file_by_name(dst_name)])
     with monkeypatch.context() as m:
         m.setattr(directory, 'get_random_file', lambda: next(picks))
@@ -408,11 +410,11 @@ def dispatch_rename_over(harness, monkeypatch, src_name, dst_name):
 
 
 def name_of(work):
-    return work['data']['target'].split('/')[2]
+    return posixpath.basename(work['data']['target'])
 
 
 def file_names(harness):
-    return [f.name for f in harness.dir_tree.get_dir_by_name(harness.only_dir()).data.files_dict.values()]
+    return [f.name for f in harness.only_dir().files_dict.values()]
 
 
 def test_enolck_on_unlock_is_reported_as_unlock_failure(h, monkeypatch):
@@ -506,8 +508,23 @@ def test_rename_exist_destination_comes_from_destination_dir(tmp_path):
         data = request_action('rename_exist', logger, harness.dir_tree, io_type='sequential')
         if data is None:
             continue
-        dst_dir, dst_name = data['rename_dest'].strip('/').split('/')
-        assert harness.dir_tree.get_dir_by_name(dst_dir).data.get_file_by_name(dst_name) is not None
+        dst_dir, dst_name = posixpath.split(data['rename_dest'])
+        assert harness.dir_tree.get_dir(dst_dir).get_file_by_name(dst_name) is not None
+
+
+def test_operations_work_in_nested_directories(tmp_path):
+    harness = Harness(str(tmp_path))
+    while not any(d.depth > 1 for d in harness.dir_tree.active):
+        _, msg, critical = harness.run('mkdir')
+        assert msg['result'] == 'success' and not critical
+    for d in harness.dir_tree.active:
+        assert os.path.isdir(harness.path_of(d.path))
+    for action in ['touch'] * 20 + ['write', 'read', 'stat', 'truncate', 'rename', 'rename_exist', 'list',
+                                    'delete'] * 20:
+        work = harness.dispatch(action)
+        msg = harness.execute(work)
+        assert harness.complete(work, msg) is False, msg
+    assert harness.dir_tree.read_checks['verified'] > 0
 
 
 # --- controller ---------------------------------------------------------------------------------------------------

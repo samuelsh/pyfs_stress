@@ -6,20 +6,15 @@ True when they detect a critical (unexpected) error -- used by strict mode and t
 """
 import datetime
 import errno
+import posixpath
 import uuid
 
 from config import error_codes, MAX_FILES_PER_DIR
-from tree.dirtree import EMPTY_HASH, name_hash
+from tree.dirtree import EMPTY_HASH
 
 __author__ = "samuels"
 
 TIMESTAMP_FORMAT = '%Y/%m/%d %H:%M:%S.%f'
-
-
-def split_target(target):
-    """'<dir>', '/<dir>' or '/<dir>/<file>' -> (dir, file or None)"""
-    parts = target.strip('/').split('/')
-    return parts[0], (parts[1] if len(parts) > 1 else None)
 
 
 def _message_time(incoming_message):
@@ -27,12 +22,12 @@ def _message_time(incoming_message):
 
 
 def _lookup(dir_tree, target):
-    """Returns (dir_node, file); either is None when it is no longer tracked."""
-    dir_name, file_name = split_target(target)
-    node = dir_tree.get_dir_by_name(dir_name)
-    if node is None or file_name is None:
-        return node, None
-    return node, node.data.get_file_by_name(file_name)
+    """'/<dir path>/<file>' -> (directory, file); either is None when it is no longer tracked."""
+    dir_path, file_name = posixpath.split(target)
+    directory = dir_tree.get_dir(dir_path)
+    if directory is None:
+        return None, None
+    return directory, directory.get_file_by_name(file_name)
 
 
 def involved_files(dir_tree, request):
@@ -78,40 +73,36 @@ def response_action(logger, incoming_message, dir_tree, request):
 
 
 def mkdir_success(logger, incoming_message, dir_tree, request):
-    syncdir = dir_tree.get_dir_by_name(request['target'])
+    syncdir = dir_tree.get_dir(request['target'])
     if syncdir is None:
         logger.debug(f"Directory {request['target']} is no longer tracked, dropping mkdir result")
         return False
-    syncdir.data.size = int(incoming_message['data']['dirsize'])
-    syncdir.data.ondisk = True
-    syncdir.data.creation_time = _message_time(incoming_message)
-    dir_hash = name_hash(syncdir.data.name)
-    dir_tree.add_synced_node(dir_hash, syncdir.data.name)
-    logger.debug(f"Directory {syncdir.data.name} was created at: {syncdir.data.creation_time}")
+    syncdir.size = int(incoming_message['data']['dirsize'])
+    dir_tree.activate(syncdir)
+    logger.debug(f"Directory {request['target']} was created")
     return False
 
 
 def touch_success(logger, incoming_message, dir_tree, request):
     logger.debug(f"Successful touch arrived {request['target']}")
-    dir_name, file_name = split_target(request['target'])
     syncdir, f = _lookup(dir_tree, request['target'])
     if syncdir is None:
-        logger.debug(f"Directory {dir_name} already removed from active dirs list, dropping touch {file_name}")
+        logger.debug(f"Directory of {request['target']} is no longer tracked, dropping touch")
         return False
     if f is None:
-        logger.warning(f"Touched file {dir_name}/{file_name} is not tracked, ignoring")
+        logger.warning(f"Touched file {request['target']} is not tracked, ignoring")
         return False
-    syncdir.data.size += 1
+    syncdir.size += 1
     if not _same_incarnation(f, request):
         logger.debug(f"Touch of {request['target']} raced a delete/rename, existence unknown")
         return False
     f.ondisk = True
     f.creation_time = _message_time(incoming_message)
     f.uuid = uuid.uuid4().hex[-5:]  # Unique session ID, will be modified on each file modify action
-    logger.debug(f"File {dir_name}/{file_name} is synced. Directory holds {syncdir.data.size} files")
-    if syncdir.data.size > MAX_FILES_PER_DIR:
-        dir_tree.retire_dir(dir_name)
-        logger.debug(f"Directory {dir_name} reached its size limit and was removed from active dirs list")
+    logger.debug(f"File {request['target']} is synced. Directory holds {syncdir.size} files")
+    if syncdir.size > MAX_FILES_PER_DIR:
+        dir_tree.retire(syncdir)
+        logger.debug(f"Directory {syncdir.path} reached its size limit and was removed from active dirs list")
     return False
 
 
@@ -201,7 +192,7 @@ def rename_success(logger, incoming_message, dir_tree, request):
     if rfile is None:
         logger.debug(f"File {request['target']} is no longer tracked, skipping rename result")
         return False
-    new_file = rename_dir.data.rename_file(rfile.name, incoming_message['data']['rename_dest'], request['src_state'])
+    new_file = rename_dir.rename_file(rfile.name, incoming_message['data']['rename_dest'], request['src_state'])
     new_file.ondisk = True
     new_file.creation_time = _message_time(incoming_message)
     # Content is unchanged by rename, unless a write to the old name was in flight at dispatch or dispatched since
@@ -277,7 +268,10 @@ def _settle_failed_mutation(action, dir_tree, request):
 
 def _check_enoent(logger, incoming_message, dir_tree, request):
     action = incoming_message['action']
-    node, f = _lookup(dir_tree, request['target'])
+    if action == 'list':
+        node, f = dir_tree.get_dir(request['target']), None
+    else:
+        node, f = _lookup(dir_tree, request['target'])
     if node is None:
         logger.debug(f"Result verify OK: directory of {request['target']} is no longer tracked")
         return False

@@ -9,6 +9,8 @@ import uuid
 from utils.shell_utils import StringUtils
 
 EMPTY_HASH = xxhash.xxh64(b'').intdigest()
+MAX_ACTIVE_DIRS = 10
+MAX_DIR_DEPTH = 3  # levels below the mount point
 # Share of file picks that go to a directory's hot files. Only hot files take overlapping operations; every other
 # file has at most one operation in flight, so its expected state is exact when a request is dispatched.
 CONTENDED_OP_RATIO = 0.2
@@ -21,53 +23,21 @@ def name_hash(name):
     return xxhash.xxh64(name.encode()).hexdigest()
 
 
-class TreeNode:
-    def __init__(self, tag, identifier, data, parent=None):
-        self.tag = tag
-        self.identifier = identifier
-        self.data = data
-        self.parent = parent
-
-
-class Tree:
-    def __init__(self):
-        self._nodes = {}
-
-    def create_node(self, tag, identifier, parent=None, data=None):
-        self._nodes[identifier] = TreeNode(tag, identifier, data, parent=parent)
-        return self._nodes[identifier]
-
-    def get_node(self, identifier):
-        try:
-            return self._nodes[identifier]
-        except KeyError:
-            return None
-
-    def remove_node(self, identifier):
-        try:
-            del self._nodes[identifier]
-        except KeyError:
-            return 0
-        return 1
-
-    def size(self):
-        return len(self._nodes)
-
-
 class DirTree(object):
-    """Expected filesystem state. Not thread-safe: owned and mutated only by the controller thread."""
+    """Expected filesystem state. Not thread-safe: owned and mutated only by the controller thread.
+
+    Directories form a tree under `root` (the mount point). Paths are computed from the parent chain, never stored,
+    so a request target like '/a/b/file' is resolved by walking `children` from the root."""
     def __init__(self, file_names=None):
-        self._dir_tree = Tree()
-        self._tree_base = self._dir_tree.create_node('Root', 'root')
-        self._last_node = self._tree_base
         if file_names:
             self.file_names = StringUtils.string_from_file_generator(file_names)
         else:
             self.file_names = StringUtils.random_string_generator()
-        self._nids = {}
-        self.synced_nodes = {}
-        self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         self.contended_op_ratio = CONTENDED_OP_RATIO
+        self.root = Directory(self.file_names)
+        self.root.ondisk = True
+        self.active = []  # created on disk and not retired: these take file operations
+        self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
         self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
         self._write_ids = itertools.count(1)
@@ -75,88 +45,52 @@ class DirTree(object):
     def next_write_id(self):
         return next(self._write_ids)
 
-    def append_node(self):
-        directory = Directory(self.file_names, self.contended_op_ratio)
-        name = directory.name
-        nid = name_hash(name)
-        self._nids[nid] = name
-        new_node = self._dir_tree.create_node(name, nid, parent=self._tree_base.identifier, data=directory)
-        self._last_node = new_node
+    def new_dir(self):
+        """Track a new directory under the root or an active directory not yet at MAX_DIR_DEPTH, for a mkdir to
+        create. None once enough directories are active."""
+        if len(self.active) > MAX_ACTIVE_DIRS:
+            return None
+        parent = random.choice([self.root] + [d for d in self.active if d.depth < MAX_DIR_DEPTH])
+        d = Directory(self.file_names, self.contended_op_ratio, parent=parent)
+        parent.children[d.name] = d
+        return d
 
-    @property
-    def last_node(self):
-        return self._last_node
+    def get_dir(self, path):
+        """The tracked directory at path, or None if it is unknown or retired."""
+        d = self.root
+        for name in filter(None, path.split('/')):
+            d = d.children.get(name)
+            if d is None:
+                return None
+        return None if d.retired else d
 
-    @property
-    def nids(self):
-        return dict(self._nids)
+    def activate(self, d):
+        d.ondisk = True
+        self.active.append(d)
 
-    @nids.setter
-    def nids(self, value):
-        self._nids = value
-
-    def get_size(self):
-        return self._dir_tree.size()
-
-    def get_last_node_tag(self):
-        return self._last_node.tag
-
-    def get_dir_by_name(self, name):
-        return self._dir_tree.get_node(name_hash(name))
-
-    def remove_dir_by_name(self, name):
-        return self._dir_tree.remove_node(name_hash(name))
-
-    def remove_nid(self, nid):
-        del self._nids[nid]
-
-    def add_synced_node(self, nid, name):
-        self.synced_nodes[nid] = name
-
-    def remove_synced_node(self, nid):
-        del self.synced_nodes[nid]
-
-    def retire_dir(self, name):
-        """Stop tracking a directory (it stays on disk). Missing entries are ignored."""
-        nid = name_hash(name)
-        self._dir_tree.remove_node(nid)
-        self.synced_nodes.pop(nid, None)
-        self._nids.pop(nid, None)
-
-    def get_last_node_data(self):
-        return self._last_node.data
+    def retire(self, d):
+        """Stop picking d and forget its files. It stays on disk and in its parent, so its subdirectories still
+        resolve."""
+        d.retired = True
+        self.active.remove(d)
+        d.files_dict.clear()
+        d._files.clear()
+        d.hot = []
 
     def get_random_dir(self):
-        try:
-            return self._dir_tree.get_node(random.choice(list(self._nids.keys())))
-        except IndexError:
-            return None
-
-    def get_random_dir_synced(self):
-        try:
-            return self._dir_tree.get_node(random.choice(list(self.synced_nodes.keys())))
-        except IndexError:
-            return None
-
-    def get_random_dir_not_synced(self):
-        try:
-            return self._dir_tree.get_node(self._nids.popitem()[0])
-        except KeyError:
-            return None
-
-    def get_random_dir_name(self):
-        return self._dir_tree.get_node(random.choice(list(self._nids.keys()))).tag
+        return random.choice(self.active) if self.active else None
 
 
 class Directory(object):
-    def __init__(self, file_names_generator, contended_op_ratio=0):
+    def __init__(self, file_names_generator, contended_op_ratio=0, parent=None):
         self.file_names_generator = file_names_generator
         self.contended_op_ratio = contended_op_ratio
         self.hot = []  # contended files, refilled by touch as names are deleted or renamed away
-        self._name = StringUtils.get_random_string_nospec(64)
+        self.parent = parent
+        self.children = {}  # name -> Directory
+        self._name = StringUtils.get_random_string_nospec(64) if parent else ''
         self.ondisk = False
-        self.checksum = 0
-        self.creation_time = None
+        self.retired = False
         self.size = 0
         self.files_dict = {}
         self._files = []  # files_dict's values, for O(1) random picks; File.slot is the index
@@ -164,6 +98,15 @@ class Directory(object):
     @property
     def name(self):
         return self._name
+
+    @property
+    def path(self):
+        """'/a/b' relative to the mount point; '' for the root."""
+        return f'{self.parent.path}/{self._name}' if self.parent else ''
+
+    @property
+    def depth(self):
+        return self.parent.depth + 1 if self.parent else 0
 
     def _add(self, f):
         old = self.files_dict.get(name_hash(f.name))

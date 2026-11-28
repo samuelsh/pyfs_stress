@@ -52,9 +52,8 @@ class Collector:
         self.logger.info("############################")
         self.logger.info("#### Dir Tree Stats     ####")
         self.logger.info("############################")
-        self.logger.info(f"NIDs: {len(dir_tree.nids)} SYNCED_DIRS: {len(dir_tree.synced_nodes)}")
-        dirs = [dir_tree.get_dir_by_name(name).data for name in dir_tree.synced_nodes.values()]
-        files = [f for d in dirs for f in d.files_dict.values()]
+        self.logger.info(f"Active dirs: {len(dir_tree.active)}, deepest: {max((d.depth for d in dir_tree.active), default=0)}")
+        files = [f for d in dir_tree.active for f in d.files_dict.values()]
         self.logger.info(f"Tracked files: {len(files)}, of which removed names: {sum(f.gone for f in files)}")
         self.logger.info(f"Incoming messages queue: {controller.incoming_queue.qsize()}")
         self.logger.info(f"Outgoing messages queue: {controller.outgoing_queue.qsize()}")

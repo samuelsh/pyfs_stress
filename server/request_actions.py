@@ -55,45 +55,32 @@ def _expect_file(data, f, removes=False):
 
 
 def mkdir_request(logger, dir_tree, **kwargs):
-    data = {}
-    target = 'None'
-    if len(dir_tree.synced_nodes) > 10 or len(dir_tree.nids) > 10:
+    new_dir = dir_tree.new_dir()
+    if new_dir is None:
         return None
-    logger.debug(f"DEBUG NIDS: {dir_tree.nids}")
-    logger.debug(f"DEBUG SYNCED_DIRS: {dir_tree.synced_nodes}")
-    dir_tree.append_node()
-    logger.debug(
-        f"Controller: New dir appended to list {dir_tree.get_last_node_tag()}")
-    target_dir = dir_tree.get_random_dir_not_synced()
-    if target_dir:
-        target = target_dir.data.name
-        logger.debug(
-            f"Controller: Dir {target} current size is {dir_tree.get_last_node_data().size}")
-    data['target'] = target
-    return data
+    return {'target': new_dir.path}
 
 
 def list_request(logger, dir_tree, **kwargs):
     data = {}
-    rdir = dir_tree.get_random_dir_synced()
+    rdir = dir_tree.get_random_dir()
     if not rdir:
         return None
-    target = rdir.data.name
-    data['target'] = "/".join(['', target])
-    data['verify_exists'] = rdir.data.ondisk
+    data['target'] = rdir.path
+    data['verify_exists'] = rdir.ondisk
     return data
 
 
 def delete_request(logger, dir_tree, **kwargs):
     data = {}
-    rdir = dir_tree.get_random_dir_synced()
+    rdir = dir_tree.get_random_dir()
     if not rdir:
         return None
-    file_to_delete = rdir.data.get_random_file()
+    file_to_delete = rdir.get_random_file()
     if not file_to_delete:
         return None
     fname = file_to_delete.name
-    target = "/".join(['', rdir.tag, fname])
+    target = f'{rdir.path}/{fname}'
     uuid = file_to_delete.uuid
     file_to_delete.tid += 1
     _expect_file(data, file_to_delete, removes=True)
@@ -105,27 +92,27 @@ def delete_request(logger, dir_tree, **kwargs):
 
 def touch_request(logger, dir_tree, **kwargs):
     data = {}
-    rdir = dir_tree.get_random_dir_synced()
+    rdir = dir_tree.get_random_dir()
     if not rdir:
         return None
-    fname = rdir.data.touch()
-    target = "/".join(['', rdir.tag, fname])
+    fname = rdir.touch()
+    target = f'{rdir.path}/{fname}'
     data['target'] = target
-    data['verify_exists'] = rdir.data.ondisk
-    _record_incarnation(data, rdir.data.get_file_by_name(fname))
+    data['verify_exists'] = rdir.ondisk
+    _record_incarnation(data, rdir.get_file_by_name(fname))
     return data
 
 
 def stat_request(logger, dir_tree, **kwargs):
     data = {}
-    rdir = dir_tree.get_random_dir_synced()
+    rdir = dir_tree.get_random_dir()
     if not rdir:
         return None
-    rfile = rdir.data.get_random_file()
+    rfile = rdir.get_random_file()
     if not rfile:
         return None
     fname = rfile.name
-    target = "/".join(['', rdir.tag, fname])
+    target = f'{rdir.path}/{fname}'
     uuid = rfile.uuid
     rfile.tid += 1
     _expect_file(data, rfile)
@@ -137,14 +124,14 @@ def stat_request(logger, dir_tree, **kwargs):
 
 def read_request(logger, dir_tree, **kwargs):
     data = {}
-    rdir = dir_tree.get_random_dir_synced()
+    rdir = dir_tree.get_random_dir()
     if not rdir:
         return None
-    rfile = rdir.data.get_random_file()
+    rfile = rdir.get_random_file()
     if not rfile:
         return None
     fname = rfile.name
-    target = "/".join(['', rdir.tag, fname])
+    target = f'{rdir.path}/{fname}'
     rfile.tid += 1
     _expect_file(data, rfile)
     data['tid'] = rfile.tid
@@ -162,14 +149,14 @@ def read_request(logger, dir_tree, **kwargs):
 
 def write_request(logger, dir_tree, **kwargs):
     data = {}
-    wdir = dir_tree.get_random_dir_synced()
+    wdir = dir_tree.get_random_dir()
     if not wdir:
         return None
-    wfile = wdir.data.get_random_file()
+    wfile = wdir.get_random_file()
     if not wfile:
         return None
     fname = wfile.name
-    target = "/".join(['', wdir.tag, fname])
+    target = f'{wdir.path}/{fname}'
     wfile.tid += 1
     _expect_file(data, wfile)
     wfile.begin_write()
@@ -186,14 +173,14 @@ def write_request(logger, dir_tree, **kwargs):
 
 def rename_request(logger, dir_tree, **kwargs):
     data = {}
-    rdir = dir_tree.get_random_dir_synced()
+    rdir = dir_tree.get_random_dir()
     if not rdir:
         return None
-    file_to_rename = rdir.data.get_random_file()
+    file_to_rename = rdir.get_random_file()
     if not file_to_rename:
         return None
     fname = file_to_rename.name
-    target = "/".join(['', rdir.tag, fname])
+    target = f'{rdir.path}/{fname}'
     uuid = file_to_rename.uuid
     file_to_rename.tid += 1
     _snapshot_rename_source(data, file_to_rename)
@@ -215,18 +202,18 @@ def _snapshot_rename_source(data, src):
 
 def rename_exist_request(logger, dir_tree, **kwargs):
     data = {}
-    rdir_src = dir_tree.get_random_dir_synced()
-    rdir_dst = dir_tree.get_random_dir_synced()
+    rdir_src = dir_tree.get_random_dir()
+    rdir_dst = dir_tree.get_random_dir()
     if not rdir_src or not rdir_dst:
         return None
-    src_file_to_rename = rdir_src.data.get_random_file()
-    dst_file = rdir_dst.data.get_random_file()
+    src_file_to_rename = rdir_src.get_random_file()
+    dst_file = rdir_dst.get_random_file()
     if not src_file_to_rename or not dst_file:
         return None
     src_fname = src_file_to_rename.name
     dst_fname = dst_file.name
-    target = "/".join(['', rdir_src.tag, src_fname])
-    data['rename_dest'] = "/".join(['', rdir_dst.tag, dst_fname])
+    target = f'{rdir_src.path}/{src_fname}'
+    data['rename_dest'] = f'{rdir_dst.path}/{dst_fname}'
     uuid = src_file_to_rename.uuid
     src_file_to_rename.tid += 1
     _snapshot_rename_source(data, src_file_to_rename)
@@ -243,14 +230,14 @@ def rename_exist_request(logger, dir_tree, **kwargs):
 
 def truncate_request(logger, dir_tree, **kwargs):
     data = {}
-    tdir = dir_tree.get_random_dir_synced()
+    tdir = dir_tree.get_random_dir()
     if not tdir:
         return None
-    file_to_truncate = tdir.data.get_random_file()
+    file_to_truncate = tdir.get_random_file()
     if not file_to_truncate:
         return None
     fname = file_to_truncate.name
-    target = "/".join(['', tdir.tag, fname])
+    target = f'{tdir.path}/{fname}'
     uuid = file_to_truncate.uuid
     file_to_truncate.tid += 1
     _expect_file(data, file_to_truncate)

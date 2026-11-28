@@ -136,7 +136,7 @@ def response_action(action, mount_point, incoming_data, **kwargs):
 
 def mkdir(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
-    os.mkdir('/'.join([mount_point, incoming_data['target']]))
+    os.mkdir(''.join([mount_point, incoming_data['target']]))
     outgoing_data['dirsize'] = 0
     return outgoing_data
 
@@ -242,13 +242,11 @@ def write(mount_point, incoming_data, **kwargs):
 
 def rename(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
-    fullpath = incoming_data['target'].split('/')[1:]
-    dirpath = fullpath[0]
-    fname = fullpath[1]
+    target = incoming_data['target']
     dst_mount_point = kwargs['dst_mount_point']
     outgoing_data['rename_dest'] = incoming_data['rename_dest']
-    os.rename('/'.join([mount_point, dirpath, fname]),
-              '/'.join([dst_mount_point, dirpath, incoming_data['rename_dest']]))
+    os.rename(mount_point + target,
+              '/'.join([dst_mount_point + os.path.dirname(target), incoming_data['rename_dest']]))
     outgoing_data['uuid'] = incoming_data['uuid']
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data
@@ -258,15 +256,9 @@ def rename_exist(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
     src_path = incoming_data['rename_source']
     dst_path = incoming_data['rename_dest']
-    src_dirpath = src_path.split('/')[1]
-    src_fname = src_path.split('/')[2]
-    dst_dirpath = dst_path.split('/')[1]
-    dst_fname = dst_path.split('/')[2]
-    if src_fname == dst_fname:
+    if os.path.basename(src_path) == os.path.basename(dst_path):
         raise DynamoException(error_codes.SAMEFILE, "Error: Trying to move file into itself.", src_path)
-    dst_mount_point = kwargs['dst_mount_point']
-    shutil.move('/'.join([mount_point, src_dirpath, src_fname]),
-                '/'.join([dst_mount_point, dst_dirpath, dst_fname]))
+    shutil.move(mount_point + src_path, kwargs['dst_mount_point'] + dst_path)
     outgoing_data['rename_source'] = src_path
     outgoing_data['rename_dest'] = dst_path
     outgoing_data['uuid'] = incoming_data['uuid']

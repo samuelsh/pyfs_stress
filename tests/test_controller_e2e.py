@@ -169,7 +169,7 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     assert checks['verified'] > 0
     assert sum(checks.values()) == controller.test_stats['success']['read']
     assert not overlapped, "an exclusive file was dispatched while another job on it was in flight"
-    directories = [controller.dir_tree.get_dir_by_name(n).data for n in controller.dir_tree.synced_nodes.values()]
+    directories = controller.dir_tree.active
     assert any(d.hot for d in directories) == bool(contended_op_ratio)
     pending = [job for work in controller.client_workers.values() for job in work.values()]
     held = sum(f.busy for d in directories for f in d.files_dict.values())

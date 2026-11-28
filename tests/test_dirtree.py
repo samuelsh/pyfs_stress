@@ -1,70 +1,50 @@
-import sys
 import os
+import random
+import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from tree import dirtree
 from tree.dirtree import HOT_FILES_PER_DIR, DirTree, Directory, File
 
 
-def test_append_and_get_size():
+def test_new_dirs_nest_under_active_dirs_up_to_max_depth():
     dt = DirTree()
-    assert dt.get_size() == 1  # root node
-    dt.append_node()
-    assert dt.get_size() == 2
-    dt.append_node()
-    assert dt.get_size() == 3
+    assert dt.get_random_dir() is None
+    for _ in range(500):
+        d = dt.new_dir()
+        if d is None:  # limit reached: retire one to make room
+            dt.retire(random.choice(dt.active))
+            continue
+        assert d.path == f'{d.parent.path}/{d.name}' and len(d.name) == 64
+        assert dt.get_dir(d.path) is d
+        dt.activate(d)
+        assert len(dt.active) <= dirtree.MAX_ACTIVE_DIRS + 1
+    depths = {d.depth for d in dt.active}
+    assert max(depths) == dirtree.MAX_DIR_DEPTH and min(depths) >= 1
 
 
-def test_get_last_node_tag():
+def test_dir_is_not_picked_before_mkdir_succeeds():
     dt = DirTree()
-    assert dt.get_last_node_tag() == 'Root'
-    dt.append_node()
-    tag = dt.get_last_node_tag()
-    assert tag != 'Root'
-    assert len(tag) == 64
+    d = dt.new_dir()
+    assert dt.get_dir(d.path) is d and not d.ondisk
+    assert dt.get_random_dir() is None
+    dt.activate(d)
+    assert dt.get_random_dir() is d
 
 
-def test_get_dir_by_name():
+def test_retired_dir_is_forgotten_but_its_subdirs_still_resolve():
     dt = DirTree()
-    dt.append_node()
-    name = dt.get_last_node_tag()
-    node = dt.get_dir_by_name(name)
-    assert node is not None
-    assert node.data.name == name
-
-
-def test_get_dir_by_name_missing():
-    dt = DirTree()
-    assert dt.get_dir_by_name('nonexistent') is None
-
-
-def test_remove_dir_by_name():
-    dt = DirTree()
-    dt.append_node()
-    name = dt.get_last_node_tag()
-    result = dt.remove_dir_by_name(name)
-    assert result == 1
-    assert dt.get_dir_by_name(name) is None
-
-
-def test_remove_dir_by_name_missing():
-    dt = DirTree()
-    result = dt.remove_dir_by_name('nonexistent')
-    assert result == 0
-
-
-def test_get_random_dir_synced_empty():
-    dt = DirTree()
-    assert dt.get_random_dir_synced() is None
-
-
-def test_nids_returns_copy():
-    dt = DirTree()
-    dt.append_node()
-    nids1 = dt.nids
-    nids2 = dt.nids
-    assert nids1 == nids2
-    assert nids1 is not nids2  # must be a copy
+    parent = dt.new_dir()
+    dt.activate(parent)
+    child = Directory(dt.file_names, parent=parent)
+    parent.children[child.name] = child
+    dt.activate(child)
+    parent.touch()
+    dt.retire(parent)
+    assert dt.get_dir(parent.path) is None and parent not in dt.active
+    assert not parent.files_dict and not parent._files
+    assert dt.get_dir(child.path) is child
+    assert dt.get_dir('/nonexistent') is None
 
 
 def test_directory_touch_and_get():
