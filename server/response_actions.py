@@ -4,7 +4,6 @@ Response action methods which will be called on arrived client message.
 Every handler receives the client message and the original request data that was dispatched for it. Handlers return
 True when they detect a critical (unexpected) error -- used by strict mode and the end-of-run summary.
 """
-import datetime
 import errno
 import posixpath
 import uuid
@@ -14,13 +13,6 @@ from tree import dirtree
 from tree.dirtree import EMPTY_HASH
 
 __author__ = "samuels"
-
-TIMESTAMP_FORMAT = '%Y/%m/%d %H:%M:%S.%f'
-
-
-def _message_time(incoming_message):
-    return datetime.datetime.strptime(incoming_message['timestamp'], TIMESTAMP_FORMAT)
-
 
 def _lookup(dir_tree, target):
     """'/<dir path>/<file>' -> (directory, file); either is None when it is no longer tracked."""
@@ -164,7 +156,6 @@ def touch_success(logger, incoming_message, dir_tree, request):
         return False
     f.ondisk = True
     f.size = max(f.size, 1)  # touch writes one byte
-    f.creation_time = _message_time(incoming_message)
     f.uuid = uuid.uuid4().hex[-5:]  # Unique session ID, will be modified on each file modify action
     logger.debug(f"File {request['target']} is synced. Directory holds {syncdir.size} files")
     if syncdir.size > MAX_FILES_PER_DIR:
@@ -248,14 +239,10 @@ def write_success(logger, incoming_message, dir_tree, request):
             wfile.ondisk, wfile.name_changed_at = None, dirtree.clock()
         return False
     data = incoming_message['data']
-    write_time = _message_time(incoming_message)
     # Write creates the file when it does not exist yet, e.g. when it arrives before touch
     if not wfile.ondisk:
         wfile.name_changed_at = dirtree.clock()
     wfile.ondisk = True
-    if wfile.creation_time is None:
-        wfile.creation_time = write_time
-    wfile.modify_time = write_time
     wfile.write_id = request['write_id']
     wfile.data_pattern_len = data['chunk_size']
     wfile.data_pattern_hash = data['hash']
@@ -273,7 +260,6 @@ def truncate_success(logger, incoming_message, dir_tree, request):
     if not _same_incarnation(wfile, request):
         wfile.end_write(False)
         return False
-    wfile.modify_time = _message_time(incoming_message)
     wfile.size = incoming_message['data']['size']
     if wfile.data_pattern_offset + wfile.data_pattern_len > wfile.size:
         wfile.data_pattern_offset = wfile.size
@@ -302,7 +288,6 @@ def rename_success(logger, incoming_message, dir_tree, request):
     new_file = rename_dir.rename_file(rfile.name, incoming_message['data']['rename_dest'], request['src_state'])
     new_file.ondisk = True
     new_file.last_active = dir_tree.seq  # a list in flight may have run before the rename
-    new_file.creation_time = _message_time(incoming_message)
     # Content is unchanged by rename, unless a write to the old name was in flight at dispatch or dispatched since
     new_file.verifiable = bool(request.get('verify_data')) and rfile.write_gen == request['wgen']
     if rfile.writes_in_flight():
@@ -336,7 +321,6 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
     if src_file is None or src_file.contended:
         dst_file.ino, dst_file.size_known = None, False
     dst_file.ondisk = True
-    dst_file.modify_time = _message_time(incoming_message)
     dst_file.end_write(src_ok)
     logger.debug(f"File {request['rename_source']} is moved over {request['rename_dest']}")
     return False

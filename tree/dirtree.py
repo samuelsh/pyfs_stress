@@ -332,8 +332,6 @@ class File(object):
         self.uuid = uuid.uuid4().hex[-5:]  # Unique session ID, will be modified on each file modify action
         self.tid = 0  # incremental transaction id for each file
         self.last_actions = []
-        self.creation_time = None
-        self.modify_time = None
         self.ondisk = False
         self.size = 0
         self.size_known = True  # size is exact: no failed or overlapping data mutation since it was last set

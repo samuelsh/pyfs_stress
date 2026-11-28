@@ -242,6 +242,18 @@ def _sent_job(sent_at):
     return job
 
 
+def test_a_full_worker_gets_its_next_job_as_soon_as_a_result_arrives(run_dir):
+    controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=1, strict=False)
+    controller.max_jobs_per_worker = 1
+    try:
+        time.sleep(1)
+    finally:
+        stop_event.set()
+        run_thread.join(timeout=10)
+        clients_stop.set()
+    assert controller.test_stats['total'] > 50, "a fixed 100 ms wait between jobs allows about 10 per second"
+
+
 def test_overdue_worker_is_reported_once_and_skipped_until_it_recovers():
     now = [1000.0]
     hung, late = _sent_job(0), _sent_job(1)

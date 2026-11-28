@@ -31,6 +31,7 @@ MIN_READS_TO_JUDGE = 100
 JOB_DEADLINE_S = 300
 DEADLINE_CHECK_INTERVAL_S = 1
 IN_FLIGHT_REPORTED = 10  # jobs without a result listed at shutdown; the summary has the full count
+DISPATCH_WAIT_S = 0.1  # longest wait for a result while every worker is full; stop and deadlines are checked between
 
 
 __author__ = 'samuels'
@@ -171,9 +172,8 @@ class Controller(object):
         while not self.stop_event.is_set() and (self._work_to_requeue or any(self.client_workers.values())):
             if self._work_to_requeue:
                 yield self._work_to_requeue.pop()
-            self._process_incoming_messages()
+            self._process_incoming_messages(wait=DISPATCH_WAIT_S)
             self._check_deadlines()
-            time.sleep(0.01)
 
     @property
     def get_next_job(self):
@@ -287,10 +287,15 @@ class Controller(object):
         if is_critical:
             self._record_critical()
 
-    def _process_incoming_messages(self):
-        while not self._incoming_message_queue.empty():
-            worker_id, message = self._incoming_message_queue.get()
-            self._handle_worker_message(worker_id, message)
+    def _process_incoming_messages(self, wait=0):
+        """Handle every queued worker message; with `wait`, first block up to that many seconds for one."""
+        try:
+            if wait:
+                self._handle_worker_message(*self._incoming_message_queue.get(timeout=wait))
+            while True:
+                self._handle_worker_message(*self._incoming_message_queue.get_nowait())
+        except queue.Empty:
+            pass
 
     def run(self):
         while not self.clients_ready_event.is_set() and not self.stop_event.is_set():
@@ -310,8 +315,8 @@ class Controller(object):
                     self._collector.maybe_report(self)
                     self._check_deadlines()
                     next_worker_id = self._get_next_worker_id()
-                    if not next_worker_id:
-                        time.sleep(0.1)
+                    if not next_worker_id:  # every worker is full: the next result frees one
+                        self._process_incoming_messages(wait=DISPATCH_WAIT_S)
                 if next_worker_id is None:
                     break
                 job.sent_at = self._clock()
