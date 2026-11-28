@@ -190,6 +190,39 @@ def test_rename_racing_inflight_write_is_not_verified(h):
     assert new_file.verifiable is False
 
 
+def test_truncate_does_not_make_unknown_data_verifiable(h, monkeypatch):
+    """Seen in the lab: a file renamed while a write was in flight was truncated beyond the recorded range, and
+    the next read was verified against data that was never confirmed."""
+    h.run('write')
+    write_work = h.dispatch('write')
+    rename_work = h.dispatch('rename')  # source not quiet: the renamed content is unknown
+    rename_msg = h.execute(rename_work)
+    h.complete(rename_work, rename_msg)
+    h.complete(write_work, h.execute(write_work))
+    new_name = rename_msg['data']['rename_dest']
+    monkeypatch.setattr(client_actions, 'OFFSETS_LIST', [1 << 20])  # past the recorded range
+    truncate = dispatch_for(h, 'truncate', new_name)
+    assert h.complete(truncate, h.execute(truncate)) is False
+    assert dispatch_for(h, 'read', new_name)['data']['verify_data'] is False
+
+
+def test_truncate_keeps_verified_range_verifiable(h, monkeypatch):
+    h.run('write')
+    monkeypatch.setattr(client_actions, 'OFFSETS_LIST', [1 << 20])
+    h.run('truncate')
+    work, msg, critical = h.run('read')
+    assert work['data']['verify_data'] is True and work['data']['chunk_size'] > 0
+    assert not critical
+
+
+def test_results_report_inode_and_size_seen(h):
+    work, msg, _ = h.run('write')
+    st = os.stat(h.path_of(work['data']['target']))
+    assert msg['data']['ino'] == st.st_ino
+    _, msg, _ = h.run('read')
+    assert msg['data']['ino'] == st.st_ino and msg['data']['seen_size'] == st.st_size
+
+
 def test_lock_contention_is_reported_and_benign(h):
     h.run('write')
     work = h.dispatch('read')

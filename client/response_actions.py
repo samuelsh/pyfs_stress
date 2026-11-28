@@ -151,21 +151,25 @@ def touch(mount_point, incoming_data, **kwargs):
     return outgoing_data
 
 
+def observed(st):
+    """Inode and size the client saw, logged by the controller to diagnose namespace/size anomalies."""
+    return {'ino': st.st_ino, 'seen_size': st.st_size}
+
+
 def stat(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
-    os.stat(''.join([mount_point, incoming_data['target']]))
+    outgoing_data = observed(os.stat(''.join([mount_point, incoming_data['target']])))
     outgoing_data['uuid'] = incoming_data['uuid']
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data
 
 
 def read(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
     flock = kwargs['flock']
     offset = incoming_data['offset']
     chunk_size = incoming_data['chunk_size']
     f_path = ''.join([mount_point, incoming_data['target']])
     with open(f_path, 'rb') as f:
+        outgoing_data = observed(os.fstat(f.fileno()))
         f.seek(offset)
         acquire_lock(flock, f.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB, chunk_size, offset)
         buf = f.read(chunk_size)
@@ -196,6 +200,7 @@ def write(mount_point, incoming_data, **kwargs):
     file_path = ''.join([mount_point, incoming_data['target']])
     # Create a missing file without O_TRUNC: two writers racing to create it must not wipe each other's data
     with os.fdopen(os.open(file_path, os.O_RDWR | os.O_CREAT, 0o666), 'r+b') as f:
+        outgoing_data.update(observed(os.fstat(f.fileno())))
         acquire_lock(flock, f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, chunk_size, offset)
         f.seek(offset)
         f.write(pattern_to_write)
@@ -262,6 +267,7 @@ def truncate(mount_point, incoming_data, **kwargs):
     fp = None
     try:
         fp = open(''.join([mount_point, incoming_data['target']]), 'r+b')
+        outgoing_data.update(observed(os.fstat(fp.fileno())))
         # flock.lockf(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         fp.truncate(offset)
         fp.flush()

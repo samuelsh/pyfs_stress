@@ -233,6 +233,8 @@ def truncate_request(logger, dir_tree, **kwargs):
     uuid = file_to_truncate.uuid
     file_to_truncate.tid += 1
     _expect_file(data, file_to_truncate)
+    # Truncate keeps the recorded range, so it can't make unknown data known
+    data['verify_data'] = file_to_truncate.verifiable
     file_to_truncate.begin_write()
     data['tid'] = file_to_truncate.tid
     data['target'] = target

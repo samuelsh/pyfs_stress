@@ -30,4 +30,4 @@ def message_to_pretty_string(incoming_message):
                                                                        incoming_message['target'],
                                                                        incoming_message['data'],
                                                                        incoming_message['timestamp'])
-    return formatted_message
+    return "{0} | {1}".format(formatted_message, incoming_message.get('mount_point'))

@@ -171,7 +171,7 @@ def truncate_success(logger, incoming_message, dir_tree, request):
         wfile.data_pattern_offset = wfile.size
         wfile.data_pattern_len = 0
         wfile.data_pattern_hash = EMPTY_HASH
-    wfile.end_write(True)
+    wfile.end_write(bool(request.get('verify_data')))
     logger.debug(f"Truncating file {request['target']} to {wfile.size} bytes")
     return False
 
