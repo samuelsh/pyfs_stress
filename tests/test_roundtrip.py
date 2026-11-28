@@ -22,6 +22,7 @@ from locking import FLock  # noqa: E402
 from server.async_controller import Controller, Job  # noqa: E402
 from server.request_actions import request_action  # noqa: E402
 from server.response_actions import response_action  # noqa: E402
+from tree import dirtree  # noqa: E402
 from tree.dirtree import DirTree  # noqa: E402
 
 logger = logging.getLogger('roundtrip')
@@ -65,6 +66,7 @@ def small_client_offsets(monkeypatch):
     monkeypatch.setattr(client_actions, 'OFFSETS_LIST', [0, 100, 4096])
     monkeypatch.setattr(client_actions, 'PADDING', [0])
     monkeypatch.setattr(client_actions, 'CHUNK_SIZES', client_actions.CHUNK_SIZES[:3])
+    monkeypatch.setattr(dirtree, 'PRUNE_ON_PICK', 0)  # tests pick removed names on purpose
 
 
 @pytest.fixture

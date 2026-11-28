@@ -2,6 +2,7 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+from tree import dirtree
 from tree.dirtree import HOT_FILES_PER_DIR, DirTree, Directory, File
 
 
@@ -142,6 +143,36 @@ def test_no_hot_files_without_contention():
     d.touch()
     d.touch()
     assert d.hot == [] and not any(f.contended for f in d.files_dict.values())
+
+
+def test_idle_removed_names_are_pruned_on_pick(monkeypatch):
+    monkeypatch.setattr(dirtree, 'PRUNE_ON_PICK', 1)
+    d = Directory(iter(f'f{i}' for i in range(50)))
+    for _ in range(50):
+        d.touch()
+    files = list(d.files_dict.values())
+    for f in files:
+        f.ondisk = True
+    for f in files[:30]:
+        f.begin_remove()
+        f.end_remove()
+        f.ondisk = False
+    files[0].busy = 1  # a removed name with a job in flight stays tracked
+    files[1].ondisk = True  # recreated by a write: not gone
+    for _ in range(2000):
+        d.get_random_file()
+    assert set(d.files_dict.values()) == {files[0], files[1]} | set(files[30:])
+    assert sorted(f.slot for f in d.files_dict.values()) == list(range(len(d.files_dict)))
+    assert all(d._files[f.slot] is f for f in d.files_dict.values())
+
+
+def test_repeated_name_replaces_tracked_file():
+    d = Directory(iter(['same', 'other', 'same']))
+    d.touch()
+    d.touch()
+    d.touch()
+    assert len(d.files_dict) == len(d._files) == 2
+    assert d.get_file_by_name('same') in d._files
 
 
 def test_directory_delete_file():

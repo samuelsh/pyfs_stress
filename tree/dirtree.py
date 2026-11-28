@@ -13,6 +13,8 @@ EMPTY_HASH = xxhash.xxh64(b'').intdigest()
 # file has at most one operation in flight, so its expected state is exact when a request is dispatched.
 CONTENDED_OP_RATIO = 0.2
 HOT_FILES_PER_DIR = 4
+# Ops on removed names only get ENOENT; without pruning their share keeps growing in long runs
+PRUNE_ON_PICK = 0.5
 
 
 def name_hash(name):
@@ -145,50 +147,6 @@ class DirTree(object):
     def get_random_dir_name(self):
         return self._dir_tree.get_node(random.choice(list(self._nids.keys()))).tag
 
-    def get_random_dir_files(self):
-        rand_dir = self.get_random_dir()
-        if not rand_dir:
-            return "/nodir/nofiles"
-        num_files = len(rand_dir.data.files)
-        if num_files == 0:
-            return "/{0}/nofiles".format(rand_dir.tag)
-        if num_files == 1:
-            max_files = 1
-        else:
-            max_files = random.randint(1, num_files)
-            if max_files > 10:
-                max_files = 10
-        files = rand_dir.data.get_random_files(max_files)
-        filepaths = ""
-        for f in files:
-            if f.ondisk:
-                filepaths += "/{0}/{1},".format(rand_dir.tag, f.name)
-        if not filepaths:
-            filepaths = "/{0}/nofiles".format(rand_dir.tag)
-        return filepaths
-
-
-def build_recursive_tree(tree, base, depth, width):
-    """
-    Args:
-        tree: Tree
-        base: Node
-        depth: int
-        width: int
-    """
-    if depth >= 0:
-        depth -= 1
-        for _ in range(width):
-            directory = Directory(None)
-            tree.create_node("{0}".format(directory.name), name_hash(directory.name),
-                             parent=base.identifier, data=directory)
-        dirs_nodes = tree.children(base.identifier)
-        for dir_node in dirs_nodes:
-            newbase = tree.get_node(dir_node.identifier)
-            build_recursive_tree(tree, newbase, depth, width)
-    else:
-        return
-
 
 class Directory(object):
     def __init__(self, file_names_generator, contended_op_ratio=0):
@@ -200,16 +158,33 @@ class Directory(object):
         self.checksum = 0
         self.creation_time = None
         self.size = 0
-        self.files = []
         self.files_dict = {}
+        self._files = []  # files_dict's values, for O(1) random picks; File.slot is the index
 
     @property
     def name(self):
         return self._name
 
+    def _add(self, f):
+        old = self.files_dict.get(name_hash(f.name))
+        if old is None:
+            f.slot = len(self._files)
+            self._files.append(f)
+        else:  # names from a names file repeat
+            f.slot = old.slot
+            self._files[f.slot] = f
+        self.files_dict[name_hash(f.name)] = f
+
+    def _drop(self, f):
+        del self.files_dict[name_hash(f.name)]
+        last = self._files.pop()
+        if last is not f:
+            self._files[f.slot] = last
+            last.slot = f.slot
+
     def touch(self):
         new_file = File(self.file_names_generator)
-        self.files_dict[name_hash(new_file.name)] = new_file
+        self._add(new_file)
         if self.contended_op_ratio:
             self.hot = [f for f in self.hot if not f.ns_gen]
             if len(self.hot) < HOT_FILES_PER_DIR:
@@ -225,23 +200,22 @@ class Directory(object):
 
     def get_random_file(self):
         """A random file that may take another operation now, or None. Must be called before any bookkeeping on the
-        file: a busy pick is dropped, not retried."""
+        file: a busy pick is dropped, not retried. An idle pick whose name is gone is dropped from tracking with
+        probability PRUNE_ON_PICK; otherwise it is returned, so removed names still get recreated (by write)."""
         if self.hot and random.random() < self.contended_op_ratio:
             return random.choice(self.hot)
-        try:
-            f = random.choice(list(self.files_dict.values()))
-        except IndexError:
+        if not self._files:
             return None
-        return None if f.busy and not f.contended else f
-
-    def get_random_files(self, f_number=10):
-        try:
-            return random.sample(list(self.files_dict.values()), f_number)
-        except (IndexError, ValueError):
+        f = random.choice(self._files)
+        if f.busy and not f.contended:
             return None
+        if f.gone and not f.busy and random.random() < PRUNE_ON_PICK:
+            self._drop(f)
+            return None
+        return f
 
     def delete_file_by_name(self, name):
-        del self.files_dict[name_hash(name)]
+        self._drop(self.files_dict[name_hash(name)])
 
     def rename_file(self, source_name, dest_name, data_state):
         """Track source_name as moved to dest_name; data_state is the source's data when the rename was
@@ -249,16 +223,9 @@ class Directory(object):
         source = self.files_dict[name_hash(source_name)]
         new_file = File(name=dest_name)
         new_file.set_data_state(data_state)
-        self.files_dict[name_hash(new_file.name)] = new_file
+        self._add(new_file)
         source.ondisk = False
         return new_file
-
-    def delete_random_file(self):
-        del self.files_dict[random.choice(list(self.files_dict.keys()))]
-
-    def delete_random_files(self, f_number):
-        for f in random.sample(list(self.files_dict.keys()), f_number):
-            del self.files_dict[f]
 
 
 class File(object):
@@ -278,6 +245,7 @@ class File(object):
         self.modify_time = None
         self.ondisk = False
         self.size = 0
+        self.slot = None  # index in Directory._files
         self.busy = 0  # dispatched jobs involving this file that have no result yet
         self.contended = False  # may take overlapping operations, which the race bookkeeping below accounts for
         # Verification bookkeeping. Updated by the controller when a request is dispatched and when its
@@ -339,6 +307,11 @@ class File(object):
 
     def end_replace(self):
         self.pending_handle_ops = max(0, self.pending_handle_ops - 1)
+
+    @property
+    def gone(self):
+        """The name was deleted or renamed away and nothing has recreated it."""
+        return self.ns_gen > 0 and not self.ondisk
 
     @property
     def ns_quiet(self):

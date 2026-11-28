@@ -272,8 +272,32 @@ files.
 
 ## M5 -- State hygiene, cleanup, reproducibility
 
-- [ ] Prune deleted/renamed files from `files_dict` (unbounded growth, rising
-      share of operations on non-existent files).
+- [x] Prune deleted/renamed files (Nov 28). A file whose name was removed
+      and not recreated (`File.gone`) is dropped when an idle pick lands on
+      it, with probability `PRUNE_ON_PICK` (0.5): the other half of such
+      picks still go ahead, so writes keep recreating removed names. Picks
+      are O(1) (`Directory._files` with swap-remove) instead of copying the
+      directory's files on every request. Periodic stats report tracked
+      files and how many are removed names. Removed the dead
+      `get_random_files`, `delete_random_file(s)`, `Directory.files`,
+      `get_random_dir_files` and `build_recursive_tree`.
+- [x] Throughput measured (lab, 09:08 run): workers spent 91% of the run
+      inside file operations, so the controller (including its 100 ms sleep)
+      is not the limit. Truncate is 4% of operations but 55% of worker time:
+      its latency grows with the file's size before truncation (~2 s at
+      100 GB, ~11 s at 500 GB, up to 17 s at 700 GB), and random writes
+      make sparse files of up to 1 TB.
+- [x] Lab run (Nov 28 09:22, 600 s, seed 7, `iops_rw`): removed names
+      stayed at 11-19% of tracked files (24 of 210 after 1 min, 193 of
+      1,155 at the end) instead of piling up. 7,163 operations, 0 hash
+      mismatches, 3 critical errors, all job deadlines from one incident:
+      a `rename_exist` onto `/khUm5Q…/Pppmi…` sent at 09:22:24 never
+      returned, and two later writes to that destination (a hot file) hung
+      too. Every operation was ~6x slower than at 09:08 (write 1.6 s,
+      truncate 29 s), with workers still 82% busy, so the cluster was
+      slower, not the controller.
+- [ ] Find out why the rename onto an existing file hung for 5+ minutes
+      on the cluster (no hung-task report in `dmesg` on the lab cluster).
 - [ ] Fix `_nids` bookkeeping (`mkdir_request` pops the ID immediately, so
       `get_random_dir()` never returns anything) and
       `get_random_dir_files()` (reads the never-filled `files` list).
@@ -281,8 +305,8 @@ files.
       queue, `rpc/` and the `treelib`, `rpyc`, `redis` and `argparse`
       requirements. Dependencies are pinned to major-version ranges (exact
       pins would break the Python 3.9 CI job, e.g. pytest 9 needs 3.10).
-      Open: `server/CSVWriter.py`, `build_recursive_tree`,
-      `read_direct`/`write_direct`.
+      `build_recursive_tree` and `read_direct`/`write_direct` are gone too.
+      Open: `server/CSVWriter.py`.
 - [ ] Journal: record results as well as requests, millisecond timestamps,
       mark re-queued jobs. Document that `--seed` does not make runs
       reproducible on its own (async timing, unseeded client choices).
