@@ -252,11 +252,21 @@ files.
       `job_deadline_s` (default 300) is one critical error and gets no new
       work until its overdue jobs finish. Its jobs stay pending, so a late
       result is still processed and a dead worker's files stay busy.
-- [ ] Re-check the "truncate reported success but did not take effect"
-      finding with this in place: on non-hot files a truncate can no longer
-      race a rename of the same name.
-- [ ] Calibrate `min_verified_read_ratio` now that non-hot reads are
-      skipped only after a failed mutation or a removal.
+- [x] Lab run (Nov 28 08:54, 180 s, seed 7, `iops_rw`, not strict):
+      13,991 operations, 0 critical errors, 0 suspected lost truncates.
+      Successful reads: 1,310 verified (55%), 602 verified empty, 458 not
+      verified. Lock contention and `ESTALE` now only come from hot files.
+      Client DEBUG logs fetched (15 MB); the controller's `client_debug.log`
+      held only warnings.
+- [ ] Watch the "truncate reported success but did not take effect" finding
+      on longer runs: not seen in the first run with exclusion (run 7 had 2).
+- [ ] `min_verified_read_ratio` stays 0.05 globally: `workload1` is 55%
+      touch and 5% reads, so most of its reads are of never-written files.
+      For `iops_rw` on the lab cluster, 0.25 in `server/config.json` leaves 2x margin.
+- [ ] Reads on non-hot files are still skipped after conservative settling:
+      a failed `rename_exist` (e.g. `ENOENT` on a deleted source) marks the
+      untouched destination unverifiable until its next clean write. On
+      non-hot files this can be exact.
 
 ---
 
