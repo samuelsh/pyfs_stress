@@ -223,8 +223,10 @@ against itself, not anything in the filesystem. Filesystem locking is tested
 with native `lockf` (NLM/SMB). `--locking` is now `native` or `off`; Redis,
 `config/redis_config.py` and the `REDIS_*` settings are gone.
 
-- [ ] Reconsider `EAGAIN` being benign for `write`/`truncate`: it was there
+- [x] Reconsider `EAGAIN` being benign for `write`/`truncate`: it was there
       for application locking, native contention reports `LOCK_CONTENTION`.
+      Now critical. The only `EAGAIN`s in 30 lab runs were in run 1, from
+      `lockf` before contention got its own code.
 
 ---
 

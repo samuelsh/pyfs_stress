@@ -788,6 +788,15 @@ def file_names(harness):
     return [f.name for f in harness.only_dir().files_dict.values()]
 
 
+@pytest.mark.parametrize('action', ['write', 'truncate'])
+def test_eagain_on_a_blocking_mutation_is_critical(h, action):
+    """Lock contention has its own code; write(2) and ftruncate(2) on a blocking descriptor never return EAGAIN."""
+    work = h.dispatch(action)
+    msg = h.execute(work)
+    msg.update(result='failed', error_code=errno.EAGAIN, error_message='Resource temporarily unavailable')
+    assert h.complete(work, msg) is True
+
+
 def test_enolck_on_unlock_is_reported_as_unlock_failure(h, monkeypatch):
     h.run('write')
 

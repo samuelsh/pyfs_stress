@@ -384,13 +384,13 @@ BENIGN_ERRORS = {
     'list':         {error_codes.NO_TARGET, errno.EEXIST},
     'stat':         {error_codes.NO_TARGET, errno.EEXIST},
     'read':         {error_codes.NO_TARGET, errno.EEXIST, error_codes.ZERO_SIZE, error_codes.LOCK_CONTENTION},
-    'write':        {error_codes.NO_TARGET, errno.EEXIST, errno.EAGAIN, error_codes.LOCK_CONTENTION},
+    'write':        {error_codes.NO_TARGET, errno.EEXIST, error_codes.LOCK_CONTENTION},
     'delete':       {error_codes.NO_TARGET, errno.EEXIST},
     'rename':       {error_codes.NO_TARGET, errno.EEXIST},
     'rename_exist': {error_codes.NO_TARGET, errno.EEXIST, error_codes.SAMEFILE},
     'rename_dir':   set(),
     'rmdir':        set(),
-    'truncate':     {error_codes.NO_TARGET, errno.EEXIST, errno.EAGAIN},
+    'truncate':     {error_codes.NO_TARGET, errno.EEXIST},
 }
 
 # Expected only when a delete/rename of the file, or a rename over it, raced the operation (RFC 1813: NFS3ERR_STALE
