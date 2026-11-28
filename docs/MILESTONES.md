@@ -472,3 +472,8 @@ architecture review (Nov 28), not started.
       (archived plus active files with known content, minus those under a
       draining rename). `--verify FILE` reads each listed file once through
       the clients and exits; tested end to end with a corrupted file.
+      lab (15:40, `logs/run24`): 9,634 operations, 0 critical errors,
+      730 files in the expected state (no directory retires in 180 s, so 0
+      old-data reads). `--verify` on it after the remount: 730 reads in
+      1.3 s, inode checked 680 times and size 720, 0 critical errors. Not
+      yet run across a real node failover.
