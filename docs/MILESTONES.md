@@ -387,7 +387,21 @@ architecture review (Nov 28), not started.
       lab run, 18:32, `--lookupcache all`) left almost nothing checked:
       11,032 operations, 74 verified reads of 1,890 (the 5% floor made it
       the run's one critical error), inode checked 395 times, and no false
-      positives.
+      positives. Rerun without them (18:47, `logs/run30` holds the 18:32
+      run): 10,323 operations, 526 verified reads, inode checked 1,833
+      times and size 2,549, 6,771 listed names checked, no false
+      positives; about half the coverage of a `none` run. One critical
+      error, below.
+- [ ] **`rename_dir` got `EEXIST` (lab, 18:47:40, `--lookupcache all`).**
+      A directory created through VIP .2 at 18:47:39.83 was renamed
+      through VIP .3 0.6 s later to a new random name and failed with
+      `File exists`; a later `rename_dir` of it succeeded. `rename(2)`
+      without flags returns `EEXIST` only when the server reports the
+      target exists, and neither name could have been cached on .3. First
+      time in any run. Not reproduced: 6,731 cycles of mkdir (plus one
+      file) through .2 then rename through .3, with `lookupcache=all` and
+      `none`, gave no errors. Watch for a recurrence; the client logs of
+      the run are in `logs/` on the lab cluster (next archive `run31`).
 - [x] Directory tree instead of a flat list (Nov 28). Each `Directory` has a
       parent and `children` by name; its path is computed from the chain and
       targets are resolved by walking from the root, so renaming a directory
