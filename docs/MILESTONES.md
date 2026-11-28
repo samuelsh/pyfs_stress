@@ -461,7 +461,7 @@ architecture review (Nov 28), not started.
       locked all run: 2 `rmdir`s, 0 `rename_dir`s. A directory that has not
       drained within `DRAIN_TIMEOUT` (30 s) is now unlocked and another is
       tried.
-- [ ] **Jobs that never return (lab, 10:17).** 129 jobs had no result
+- [x] **Jobs that never return (lab, 10:17).** 129 jobs had no result
       by the end of a 180 s run, the oldest dispatched at 10:17:25. They
       stay under the 300 s deadline, so nothing reports them. Check the
       client logs for which side hangs, and consider reporting jobs still
@@ -473,7 +473,9 @@ architecture review (Nov 28), not started.
       their age, so a recurrence shows which side hangs. Lab (17:30,
       `logs/run28` holds the 16:19 run): 8,837 operations, 0 critical
       errors, 128 jobs without a result (every worker's 4-job queue), the
-      oldest sent 27 s before the end. Nothing hung.
+      oldest sent 27 s before the end. Nothing hung. Same in the two
+      `--lookupcache all` runs (18:32, 18:47): 123 and 128 jobs, the oldest
+      41 s and 34 s. Closed; the report stays for recurrences.
 - [x] **False hash mismatch: a mutation in flight follows the inode through
       renames (lab, 10:17).** A truncate on a hot file took 88 s. While
       it ran, the file was renamed and then moved over another name; a
