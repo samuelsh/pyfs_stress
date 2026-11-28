@@ -482,7 +482,9 @@ architecture review (Nov 28), not started.
       name. That one had marked the size as known, so the next read (size
       4096) was critical. A truncate now makes the size known only if no
       other mutation overlapped it and none on a name the file was renamed
-      from is still pending.
+      from is still pending. Rerun with both fixes (16:19, `logs/run27`
+      holds the 16:12 run): 10,972 operations, inode checked 2,604 times
+      and size 3,711, 0 critical errors.
 - [ ] Hard links and symlinks, if wanted.
 - [x] Re-read old data. Only ~10 directories are active and a directory is
       never checked again after 10,000 touches, so data written long ago was
