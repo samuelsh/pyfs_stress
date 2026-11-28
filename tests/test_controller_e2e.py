@@ -3,6 +3,7 @@ End-to-end controller tests over real ZMQ sockets with in-process fake clients r
 """
 import json
 import logging
+import multiprocessing
 import os
 import queue
 import socket
@@ -22,6 +23,7 @@ import fileops_server  # noqa: E402
 import response_actions as client_actions  # noqa: E402
 from locking import FLock  # noqa: E402
 from server.async_controller import AsyncControllerServer, Controller  # noqa: E402
+from server.collector import Collector  # noqa: E402
 from tree.dirtree import DirTree  # noqa: E402
 
 WORKLOAD = {
@@ -169,10 +171,34 @@ def test_strict_mode_stops_run_on_detected_corruption(run_dir):
     assert controller.critical_errors >= 1
 
 
+def test_collector_reports_on_controller_thread_state(run_dir):
+    controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=2, strict=False)
+    try:
+        assert wait_for(lambda: controller.test_stats['total'] > 20, timeout=30)
+    finally:
+        stop_event.set()
+        run_thread.join(timeout=10)
+        clients_stop.set()
+    controller._collector.report(controller)
+    assert "Total file operations executed" in (run_dir / 'logs' / 'test_stats.log').read_text()
+
+
+def test_collector_reports_once_per_interval(run_dir):
+    now = [100.0]
+    collector = Collector(interval=60, clock=lambda: now[0])
+    reports = []
+    collector.report = reports.append
+    assert not collector.maybe_report('controller')
+    now[0] += 60
+    assert collector.maybe_report('controller')
+    assert not collector.maybe_report('controller')
+    assert reports == ['controller']
+
+
 @pytest.mark.parametrize("critical_errors, expected", [(0, 0), (3, 1)])
-def test_run_controller_exit_code(monkeypatch, critical_errors, expected):
+def test_run_controller_exit_code(run_dir, monkeypatch, critical_errors, expected):
     class FakeController:
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             self.critical_errors = critical_errors
 
         def run(self):
@@ -180,16 +206,29 @@ def test_run_controller_exit_code(monkeypatch, critical_errors, expected):
 
     monkeypatch.setattr(fileops_server, 'Controller', FakeController)
     with pytest.raises(SystemExit) as exit_info:
-        fileops_server.run_controller(None, None, {}, None)
+        fileops_server.run_controller(None, {}, None)
     assert exit_info.value.code == expected
 
 
-def test_run_controller_crash_exit_code(monkeypatch):
+def test_run_controller_crash_exit_code(run_dir, monkeypatch):
     class CrashingController:
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             raise RuntimeError("boom")
 
     monkeypatch.setattr(fileops_server, 'Controller', CrashingController)
     with pytest.raises(SystemExit) as exit_info:
-        fileops_server.run_controller(None, None, {}, None)
+        fileops_server.run_controller(None, {}, None)
     assert exit_info.value.code == fileops_server.EXIT_CRASH
+
+
+def test_run_controller_works_with_spawn_start_method(run_dir):
+    ctx = multiprocessing.get_context('spawn')
+    stop_event, ready = ctx.Event(), ctx.Event()
+    stop_event.set()
+    ready.set()
+    proc = ctx.Process(target=fileops_server.run_controller, args=(stop_event, {'workload': 'e2e'}, ready),
+                       kwargs={'seed': 1, 'strict': True, 'port': free_port()})
+    proc.start()
+    proc.join(timeout=60)
+    assert proc.exitcode == fileops_server.EXIT_OK
+    assert list((run_dir / 'logs').glob('journal_*.jsonl'))

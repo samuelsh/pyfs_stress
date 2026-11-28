@@ -7,7 +7,8 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from fileops_server import get_args, load_config
+import fileops_server  # noqa: E402
+from fileops_server import build_client_command, client_environment, get_args, load_config  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +85,39 @@ class TestGetArgs:
         args = get_args()
         assert args.seed == 999
         assert isinstance(args.seed, int)
+
+
+# ---------------------------------------------------------------------------
+# Client command line and environment
+# ---------------------------------------------------------------------------
+
+class TestClientCommand:
+    def test_local_redis_is_reachable_through_controller_ip(self, monkeypatch):
+        monkeypatch.setitem(fileops_server.redis_config, 'host', 'localhost')
+        assert client_environment('10.1.2.3')['REDIS_SERVER'] == '10.1.2.3'
+
+    def test_explicit_redis_host_is_kept(self, monkeypatch):
+        monkeypatch.setitem(fileops_server.redis_config, 'host', 'redis.lab')
+        assert client_environment('10.1.2.3')['REDIS_SERVER'] == 'redis.lab'
+
+    def test_controller_settings_are_passed_to_clients(self, monkeypatch):
+        monkeypatch.setattr(fileops_server.config, 'CTRL_MSG_PORT', 7000)
+        monkeypatch.setattr(fileops_server.config, 'MAX_WORKERS_PER_CLIENT', 8)
+        cmd = build_client_command('10.1.2.3', 'cluster', 'vol', 'nfs3', 'native',
+                                   mount_options='lookupcache=none,actimeo=0')
+        env_part, _, args_part = cmd.partition(fileops_server.config.DYNAMO_BIN_PATH)
+        assert env_part.startswith('env ')
+        for expected in ('CTRL_MSG_PORT=7000', 'MAX_WORKERS_PER_CLIENT=8', 'PUBSUB_LOGGER_PORT=', 'REDIS_SERVER=',
+                         'REDIS_PORT='):
+            assert expected in env_part
+        assert '--controller 10.1.2.3' in args_part
+        assert '--start_vip' not in args_part
+        assert "--mount_options lookupcache=none,actimeo=0" in args_part
+
+    def test_vip_range_needs_both_ends(self):
+        assert '--start_vip' not in build_client_command('c', 'cl', 'vol', 'nfs3', 'native', start_vip='10.0.0.1')
+        cmd = build_client_command('c', 'cl', 'vol', 'nfs3', 'native', start_vip='10.0.0.1', end_vip='10.0.0.4')
+        assert '--start_vip 10.0.0.1 --end_vip 10.0.0.4' in cmd
 
 
 # ---------------------------------------------------------------------------

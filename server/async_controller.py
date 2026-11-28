@@ -117,11 +117,7 @@ class Controller(object):
             self._work_to_requeue = []
             self._incoming_message_queue = queue.Queue()
             self._outgoing_message_queue = queue.Queue()
-            self.logger.info("Starting Collector service thread...")
-            collector = Collector(self.test_stats, self.dir_tree, self.stop_event, workers=self.client_workers,
-                                  in_queue=self._incoming_message_queue, out_queue=self._outgoing_message_queue)
-            self._collector_thread = Thread(target=collector.run, name="Collector", daemon=True)
-            self._collector_thread.start()
+            self._collector = Collector()
             self.logger.info("Starting Async Server....")
             self._server_thread = AsyncControllerServer(self.logger, self.stop_event, self._incoming_message_queue,
                                                         self._outgoing_message_queue, port=port)
@@ -134,6 +130,14 @@ class Controller(object):
     @property
     def dir_tree(self):
         return self._dir_tree
+
+    @property
+    def incoming_queue(self):
+        return self._incoming_message_queue
+
+    @property
+    def outgoing_queue(self):
+        return self._outgoing_message_queue
 
     @property
     def get_next_job(self):
@@ -238,6 +242,7 @@ class Controller(object):
                     # if it takes a while to find one we're still processing
                     # incoming messages.
                     self._process_incoming_messages()
+                    self._collector.maybe_report(self)
                     next_worker_id = self._get_next_worker_id()
                     if not next_worker_id:
                         time.sleep(0.1)
@@ -252,10 +257,9 @@ class Controller(object):
             self._shutdown()
 
     def _shutdown(self):
-        for thread in (self._server_thread, self._collector_thread):
-            thread.join(timeout=THREAD_JOIN_TIMEOUT)
-            if thread.is_alive():
-                self.logger.warning(f"Thread {thread.name} did not stop within {THREAD_JOIN_TIMEOUT}s")
+        self._server_thread.join(timeout=THREAD_JOIN_TIMEOUT)
+        if self._server_thread.is_alive():
+            self.logger.warning(f"Thread {self._server_thread.name} did not stop within {THREAD_JOIN_TIMEOUT}s")
         if self._journal:
             self._journal.close()
         self.logger.info(

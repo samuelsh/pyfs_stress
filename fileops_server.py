@@ -181,15 +181,38 @@ def deploy_clients(clients, access):
         _run_remote_logged(client, f'{venv_path}/bin/python3 -c "import zmq; print(zmq.__version__)"')
 
 
-def run_clients(cluster, clients, export, mtype, start_vip, end_vip, locking_type, mount_options=''):
-    controller = socket.gethostbyname(socket.gethostname())
+def client_environment(controller_ip):
+    """Settings clients must share with the controller. Clients read them from their environment at import time and
+    remote SSH sessions do not inherit ours, so they are passed explicitly."""
+    redis_host = redis_config['host']
+    if redis_host in ('localhost', '127.0.0.1'):
+        redis_host = controller_ip
+    return {
+        'CTRL_MSG_PORT': config.CTRL_MSG_PORT,
+        'PUBSUB_LOGGER_PORT': config.PUBSUB_LOGGER_PORT,
+        'MAX_WORKERS_PER_CLIENT': config.MAX_WORKERS_PER_CLIENT,
+        'REDIS_SERVER': redis_host,
+        'REDIS_PORT': redis_config['port'],
+    }
+
+
+def build_client_command(controller, cluster, export, mtype, locking_type, start_vip=None, end_vip=None,
+                         mount_options=''):
+    env = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in client_environment(controller).items())
     venv_python = config.DYNAMO_PATH + '/.venv/bin/python3'
-    dynamo_cmd_line = "{} {} --controller {} --server {} --export {} --mtype {} --locking {}".format(
-        venv_python, config.DYNAMO_BIN_PATH, controller, cluster, export, mtype, locking_type)
+    dynamo_cmd_line = "env {} {} {} --controller {} --server {} --export {} --mtype {} --locking {}".format(
+        env, venv_python, config.DYNAMO_BIN_PATH, controller, cluster, export, mtype, locking_type)
     if start_vip and end_vip:
         dynamo_cmd_line += " --start_vip {} --end_vip {}".format(start_vip, end_vip)
     if mount_options:
         dynamo_cmd_line += " --mount_options {}".format(shlex.quote(mount_options))
+    return dynamo_cmd_line
+
+
+def run_clients(cluster, clients, export, mtype, start_vip, end_vip, locking_type, mount_options=''):
+    controller = socket.gethostbyname(socket.gethostname())
+    dynamo_cmd_line = build_client_command(controller, cluster, export, mtype, locking_type, start_vip, end_vip,
+                                           mount_options)
     for client in clients:
         ShellUtils.run_shell_remote_command_background(client, dynamo_cmd_line)
     wait_clients_to_start(clients)
@@ -200,9 +223,18 @@ EXIT_CRITICAL_ERRORS = 1
 EXIT_CRASH = 2
 
 
-def run_controller(event, dir_tree, test_config, clients_ready_event):
+def run_controller(event, test_config, clients_ready_event, file_names=None, seed=None, strict=False,
+                   port=config.CTRL_MSG_PORT):
+    """Controller process entry point. Arguments must stay picklable: the DirTree and the journal are built here
+    so the process also works with the 'spawn' and 'forkserver' start methods."""
+    from server.journal import OperationJournal
+    if seed is not None:
+        random.seed(seed)
     try:
-        controller = Controller(event, dir_tree, test_config, clients_ready_event)
+        journal = OperationJournal()
+        logger.info(f"Operation journal: {journal.path}")
+        test_config = dict(test_config, _journal=journal, _strict=strict)
+        controller = Controller(event, dirtree.DirTree(file_names), test_config, clients_ready_event, port=port)
         controller.run()
     except Exception:
         logger.exception("Controller crashed")
@@ -210,7 +242,7 @@ def run_controller(event, dir_tree, test_config, clients_ready_event):
     sys.exit(EXIT_CRITICAL_ERRORS if controller.critical_errors else EXIT_OK)
 
 
-def run_sub_logger(ip):
+def run_sub_logger(ip, stop_event):
     import zmq
     try:
         sub_logger = SUBLogger(ip)
@@ -255,14 +287,11 @@ def cleanup(clients=None):
 
 
 def main():
-    from server.journal import OperationJournal
-
     file_names = None
     clients_ready_event = multiprocessing.Manager().Event()
     args = get_args()
 
     seed = args.seed if args.seed is not None else int(time.time() * 1000) % (2**31)
-    random.seed(seed)
     logger.info(f"Random seed: {seed} (use --seed {seed} to reproduce)")
 
     try:
@@ -271,15 +300,11 @@ def main():
     except IOError as io_error:
         if io_error.errno == errno.ENOENT:
             pass
-    dir_tree = dirtree.DirTree(file_names)
     logger.debug(f"{__name__} Logger initialised {logger}")
     atexit.register(cleanup, clients=args.clients)
     clients_list = args.clients
     logger.info("Loading Test Configuration")
     test_config = load_config()
-    test_config['_journal'] = OperationJournal()
-    test_config['_strict'] = args.strict
-    logger.info(f"Operation journal: {test_config['_journal'].path}")
     logger.info("Setting passwordless SSH connection")
     rsa_pub_key = ensure_ssh_key(SSH_PUB_KEY_PATH)
     priv_key_path = SSH_PUB_KEY_PATH.rsplit('.pub', 1)[0]
@@ -295,7 +320,7 @@ def main():
         logger.info(f"Locking mode is '{args.locking}', skipping Redis")
     logger.info("Starting SUB Logger process")
     sub_logger_process = Process(target=run_sub_logger, name="sub_logger",
-                                 args=(socket.gethostbyname(socket.gethostname()),))
+                                 args=(socket.gethostbyname(socket.gethostname()), stop_event))
     sub_logger_process.daemon = True
     sub_logger_process.start()
     _child_processes.append(sub_logger_process)
@@ -309,7 +334,8 @@ def main():
     logger.info("Dynamo started on all clients ....")
     logger.info("Starting controller")
     controller_process = Process(target=run_controller, name="controller",
-                                 args=(stop_event, dir_tree, test_config, clients_ready_event))
+                                 args=(stop_event, test_config, clients_ready_event),
+                                 kwargs={'file_names': file_names, 'seed': seed, 'strict': args.strict})
     controller_process.start()
     _child_processes.append(controller_process)
     controller_process.join(timeout=args.duration)

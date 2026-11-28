@@ -1,4 +1,3 @@
-import threading
 import xxhash
 import random
 
@@ -49,8 +48,8 @@ class Tree:
 
 
 class DirTree(object):
+    """Expected filesystem state. Not thread-safe: owned and mutated only by the controller thread."""
     def __init__(self, file_names=None):
-        self._lock = threading.RLock()
         self._dir_tree = Tree()
         self._tree_base = self._dir_tree.create_node('Root', 'root')
         self._last_node = self._tree_base
@@ -62,116 +61,98 @@ class DirTree(object):
         self.synced_nodes = {}
 
     def append_node(self):
-        with self._lock:
-            directory = Directory(self.file_names)
-            name = directory.name
-            nid = name_hash(name)
-            self._nids[nid] = name
-            new_node = self._dir_tree.create_node(name, nid, parent=self._tree_base.identifier, data=directory)
-            self._last_node = new_node
+        directory = Directory(self.file_names)
+        name = directory.name
+        nid = name_hash(name)
+        self._nids[nid] = name
+        new_node = self._dir_tree.create_node(name, nid, parent=self._tree_base.identifier, data=directory)
+        self._last_node = new_node
 
     @property
     def last_node(self):
-        with self._lock:
-            return self._last_node
+        return self._last_node
 
     @property
     def nids(self):
-        with self._lock:
-            return dict(self._nids)
+        return dict(self._nids)
 
     @nids.setter
     def nids(self, value):
-        with self._lock:
-            self._nids = value
+        self._nids = value
 
     def get_size(self):
-        with self._lock:
-            return self._dir_tree.size()
+        return self._dir_tree.size()
 
     def get_last_node_tag(self):
-        with self._lock:
-            return self._last_node.tag
+        return self._last_node.tag
 
     def get_dir_by_name(self, name):
-        with self._lock:
-            return self._dir_tree.get_node(name_hash(name))
+        return self._dir_tree.get_node(name_hash(name))
 
     def remove_dir_by_name(self, name):
-        with self._lock:
-            return self._dir_tree.remove_node(name_hash(name))
+        return self._dir_tree.remove_node(name_hash(name))
 
     def remove_nid(self, nid):
-        with self._lock:
-            del self._nids[nid]
+        del self._nids[nid]
 
     def add_synced_node(self, nid, name):
-        with self._lock:
-            self.synced_nodes[nid] = name
+        self.synced_nodes[nid] = name
 
     def remove_synced_node(self, nid):
-        with self._lock:
-            del self.synced_nodes[nid]
+        del self.synced_nodes[nid]
 
     def retire_dir(self, name):
         """Stop tracking a directory (it stays on disk). Missing entries are ignored."""
-        with self._lock:
-            nid = name_hash(name)
-            self._dir_tree.remove_node(nid)
-            self.synced_nodes.pop(nid, None)
-            self._nids.pop(nid, None)
+        nid = name_hash(name)
+        self._dir_tree.remove_node(nid)
+        self.synced_nodes.pop(nid, None)
+        self._nids.pop(nid, None)
 
     def get_last_node_data(self):
-        with self._lock:
-            return self._last_node.data
+        return self._last_node.data
 
     def get_random_dir(self):
-        with self._lock:
-            try:
-                return self._dir_tree.get_node(random.choice(list(self._nids.keys())))
-            except IndexError:
-                return None
+        try:
+            return self._dir_tree.get_node(random.choice(list(self._nids.keys())))
+        except IndexError:
+            return None
 
     def get_random_dir_synced(self):
-        with self._lock:
-            try:
-                return self._dir_tree.get_node(random.choice(list(self.synced_nodes.keys())))
-            except IndexError:
-                return None
+        try:
+            return self._dir_tree.get_node(random.choice(list(self.synced_nodes.keys())))
+        except IndexError:
+            return None
 
     def get_random_dir_not_synced(self):
-        with self._lock:
-            try:
-                return self._dir_tree.get_node(self._nids.popitem()[0])
-            except KeyError:
-                return None
+        try:
+            return self._dir_tree.get_node(self._nids.popitem()[0])
+        except KeyError:
+            return None
 
     def get_random_dir_name(self):
-        with self._lock:
-            return self._dir_tree.get_node(random.choice(list(self._nids.keys()))).tag
+        return self._dir_tree.get_node(random.choice(list(self._nids.keys()))).tag
 
     def get_random_dir_files(self):
-        with self._lock:
-            rand_dir = self.get_random_dir()
-            if not rand_dir:
-                return "/nodir/nofiles"
-            num_files = len(rand_dir.data.files)
-            if num_files == 0:
-                return "/{0}/nofiles".format(rand_dir.tag)
-            if num_files == 1:
-                max_files = 1
-            else:
-                max_files = random.randint(1, num_files)
-                if max_files > 10:
-                    max_files = 10
-            files = rand_dir.data.get_random_files(max_files)
-            filepaths = ""
-            for f in files:
-                if f.ondisk:
-                    filepaths += "/{0}/{1},".format(rand_dir.tag, f.name)
-            if not filepaths:
-                filepaths = "/{0}/nofiles".format(rand_dir.tag)
-            return filepaths
+        rand_dir = self.get_random_dir()
+        if not rand_dir:
+            return "/nodir/nofiles"
+        num_files = len(rand_dir.data.files)
+        if num_files == 0:
+            return "/{0}/nofiles".format(rand_dir.tag)
+        if num_files == 1:
+            max_files = 1
+        else:
+            max_files = random.randint(1, num_files)
+            if max_files > 10:
+                max_files = 10
+        files = rand_dir.data.get_random_files(max_files)
+        filepaths = ""
+        for f in files:
+            if f.ondisk:
+                filepaths += "/{0}/{1},".format(rand_dir.tag, f.name)
+        if not filepaths:
+            filepaths = "/{0}/nofiles".format(rand_dir.tag)
+        return filepaths
 
 
 def build_recursive_tree(tree, base, depth, width):
@@ -198,7 +179,6 @@ def build_recursive_tree(tree, base, depth, width):
 
 class Directory(object):
     def __init__(self, file_names_generator):
-        self._lock = threading.RLock()
         self.file_names_generator = file_names_generator
         self._name = StringUtils.get_random_string_nospec(64)
         self.ondisk = False
@@ -213,54 +193,46 @@ class Directory(object):
         return self._name
 
     def touch(self):
-        with self._lock:
-            new_file = File(self.file_names_generator)
-            self.files_dict[name_hash(new_file.name)] = new_file
-            return new_file.name
+        new_file = File(self.file_names_generator)
+        self.files_dict[name_hash(new_file.name)] = new_file
+        return new_file.name
 
     def get_file_by_name(self, name):
-        with self._lock:
-            try:
-                return self.files_dict[name_hash(name)]
-            except KeyError:
-                return None
+        try:
+            return self.files_dict[name_hash(name)]
+        except KeyError:
+            return None
 
     def get_random_file(self):
-        with self._lock:
-            try:
-                return random.choice(list(self.files_dict.values()))
-            except IndexError:
-                return None
+        try:
+            return random.choice(list(self.files_dict.values()))
+        except IndexError:
+            return None
 
     def get_random_files(self, f_number=10):
-        with self._lock:
-            try:
-                return random.sample(list(self.files_dict.values()), f_number)
-            except (IndexError, ValueError):
-                return None
+        try:
+            return random.sample(list(self.files_dict.values()), f_number)
+        except (IndexError, ValueError):
+            return None
 
     def delete_file_by_name(self, name):
-        with self._lock:
-            del self.files_dict[name_hash(name)]
+        del self.files_dict[name_hash(name)]
 
     def rename_file(self, source_name, dest_name):
         """Track source_name as moved to dest_name. The new File keeps the source's data state."""
-        with self._lock:
-            source = self.files_dict[name_hash(source_name)]
-            new_file = File(name=dest_name)
-            new_file.copy_data_state(source)
-            self.files_dict[name_hash(new_file.name)] = new_file
-            source.ondisk = False
-            return new_file
+        source = self.files_dict[name_hash(source_name)]
+        new_file = File(name=dest_name)
+        new_file.copy_data_state(source)
+        self.files_dict[name_hash(new_file.name)] = new_file
+        source.ondisk = False
+        return new_file
 
     def delete_random_file(self):
-        with self._lock:
-            del self.files_dict[random.choice(list(self.files_dict.keys()))]
+        del self.files_dict[random.choice(list(self.files_dict.keys()))]
 
     def delete_random_files(self, f_number):
-        with self._lock:
-            for f in random.sample(list(self.files_dict.keys()), f_number):
-                del self.files_dict[f]
+        for f in random.sample(list(self.files_dict.keys()), f_number):
+            del self.files_dict[f]
 
 
 class File(object):

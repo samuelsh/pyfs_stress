@@ -11,7 +11,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M0 Credential hygiene | Code done; owner actions open |
 | M1 Data integrity verification | Done |
 | M2 Clean shutdown, strict pass/fail | Done; smoke-tested on the lab cluster (one open decision: `ENOLCK`) |
-| M3 Process/thread model, config propagation | Open |
+| M3 Process/thread model, config propagation | Done |
 | M4 Application (Redis) locking | Open |
 | M5 State hygiene, cleanup, reproducibility | Partially done |
 
@@ -136,16 +136,22 @@ exit codes in every run. Findings and fixes:
 
 ## M3 -- Process/thread model and config propagation
 
-- [ ] Remove the `DirTree`/`Directory` `RLock`s (all mutation happens on the
-      controller thread) or build `DirTree` inside the controller process.
-      Today the locks make `DirTree` unpicklable, which breaks `spawn`
-      (macOS) and `forkserver` (Linux default from Python 3.14).
-- [ ] Fix the real race: `Collector` iterates `client_workers`/`test_stats`
-      while the controller mutates them. Publish snapshots instead.
-- [ ] Propagate `REDIS_SERVER`, `REDIS_PORT`, `CTRL_MSG_PORT`,
-      `PUBSUB_LOGGER_PORT` to remote clients (today clients silently fall
-      back to `localhost`).
-- [ ] Add Python 3.13/3.14 to the CI matrix.
+- [x] The controller process builds its own `DirTree`, journal and random
+      seed from picklable arguments, so it works with `spawn` (macOS) and
+      `forkserver` (Linux default from Python 3.14). `DirTree` itself is not
+      picklable (file-name generator) and no longer needs to be.
+- [x] The sub-logger process gets `stop_event` as an argument (under `spawn`
+      the module-level event is a different object in the child).
+- [x] `Collector` race fixed by running it on the controller thread
+      (`maybe_report` from the dispatch loop) instead of its own thread, so
+      the `DirTree`/`Directory` `RLock`s were removed: the tree is only ever
+      touched by the controller thread.
+- [x] `CTRL_MSG_PORT`, `PUBSUB_LOGGER_PORT`, `MAX_WORKERS_PER_CLIENT`,
+      `REDIS_SERVER`, `REDIS_PORT` are passed to clients on their command
+      line. A `localhost` Redis is replaced by the controller's IP, otherwise
+      each remote client used its own Redis and application locking did not
+      work across hosts.
+- [x] CI matrix: Python 3.9 (lab) through 3.14.
 
 ---
 

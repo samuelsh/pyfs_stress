@@ -142,11 +142,13 @@ Default values match the original QA lab setup; override them for your environme
 | `DYNAMO_PATH` | `~/pyfs_stress_client` | Remote deployment path |
 | `DYNAMO_BIN_PATH` | `~/pyfs_stress_client/client/dynamo_starter.py` | Remote client binary |
 | `CLIENT_MOUNT_POINT` | `/mnt/test_workdir` | Client mount point |
-| `REDIS_SERVER` | `localhost` | Redis host for app locking (not yet forwarded to clients, see `docs/MILESTONES.md` M3) |
+| `REDIS_SERVER` | `localhost` | Redis host for app locking. Clients are given the controller's IP when it is `localhost`, so Redis must listen on that address |
 | `REDIS_PORT` | `6379` | Redis port |
 | `SSH_PATH` | `ssh` | SSH binary path |
 
-See `config/__init__.py` and `config/redis_config.py` for the full list.
+See `config/__init__.py` and `config/redis_config.py` for the full list. `CTRL_MSG_PORT`,
+`PUBSUB_LOGGER_PORT`, `MAX_WORKERS_PER_CLIENT`, `REDIS_SERVER` and `REDIS_PORT` are passed to the
+clients on their command line; set them on the controller only.
 
 ## Running Tests
 

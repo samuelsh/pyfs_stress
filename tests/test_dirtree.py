@@ -2,7 +2,6 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-import threading
 from tree.dirtree import DirTree, Directory, File
 
 
@@ -103,23 +102,3 @@ def test_directory_delete_file():
     d.delete_file_by_name('to_delete')
     assert d.get_file_by_name('to_delete') is None
 
-
-def test_thread_safety_append():
-    """Verify DirTree doesn't crash under concurrent appends."""
-    dt = DirTree()
-    errors = []
-
-    def append_many():
-        try:
-            for _ in range(50):
-                dt.append_node()
-        except Exception as e:
-            errors.append(e)
-
-    threads = [threading.Thread(target=append_many) for _ in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert not errors, f"Thread safety errors: {errors}"
-    assert dt.get_size() > 1
