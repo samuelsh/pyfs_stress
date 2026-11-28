@@ -221,6 +221,24 @@ def test_rename_racing_inflight_write_is_not_verified(h):
     assert new_file.verifiable is False
 
 
+def test_write_in_flight_on_an_old_name_keeps_the_moved_inode_unverifiable(h, monkeypatch):
+    """Seen in the lab: a truncate of a hot file finished 88 s after dispatch, once the file had been renamed and moved
+    over another name. A clean write to that name in between had made it verifiable, so the shrunk file was critical."""
+    h.run('write')
+    truncate = h.dispatch('truncate')  # opened the inode; lands whenever it finishes
+    _, msg, _ = h.run('rename')
+    moved = msg['data']['rename_dest']
+    over = name_of(h.run('touch')[0])
+    rename_over = dispatch_rename_over(h, monkeypatch, moved, over)
+    assert h.complete(rename_over, h.execute(rename_over)) is False
+    monkeypatch.setattr(h.only_dir(), 'get_random_file', lambda: h.only_dir().get_file_by_name(over))
+    h.run('write')
+    assert h.dispatch('read')['data']['verify_data'] is False
+    h.complete(truncate, h.execute(truncate))
+    h.run('write')
+    assert h.dispatch('read')['data']['verify_data'] is True
+
+
 def test_truncate_does_not_make_unknown_data_verifiable(h, monkeypatch):
     """Seen in the lab: a file renamed while a write was in flight was truncated beyond the recorded range, and
     the next read was verified against data that was never confirmed."""

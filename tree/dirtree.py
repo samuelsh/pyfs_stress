@@ -2,6 +2,7 @@ import itertools
 import os
 import xxhash
 import random
+import time
 from collections import Counter
 
 import uuid
@@ -11,6 +12,7 @@ from utils.shell_utils import StringUtils
 EMPTY_HASH = xxhash.xxh64(b'').intdigest()
 MAX_ACTIVE_DIRS = 10
 MAX_DIR_DEPTH = 3  # levels below the mount point
+DRAIN_TIMEOUT = 30  # seconds a directory stays locked waiting for its jobs before another one is tried
 # Share of file picks that go to a directory's hot files. Only hot files take overlapping operations; every other
 # file has at most one operation in flight, so its expected state is exact when a request is dispatched.
 CONTENDED_OP_RATIO = 0.2
@@ -38,6 +40,7 @@ class DirTree(object):
         self.root.ondisk = True
         self.active = []  # created on disk and not retired: these take file operations
         self._draining = None  # locked for a rename or rmdir, waiting for the jobs beneath it to finish
+        self._drain_deadline = 0
         self._mkdir_in_flight = False
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
@@ -106,8 +109,12 @@ class DirTree(object):
                 return None
             d.locked = True
             self._draining = d
+            self._drain_deadline = time.monotonic() + DRAIN_TIMEOUT
         d = self._draining
         if d.busy:
+            if time.monotonic() > self._drain_deadline:  # a hung job beneath it would keep its subtree locked
+                d.locked = False
+                self._draining = None
             return None
         self._draining = None
         if d.retired:  # its last touches filled it up while draining
@@ -269,6 +276,9 @@ class File(object):
         self.pending_writes = 0  # dispatched data mutations still waiting for a response
         self.write_overlap = False  # a mutation overlapped another one or failed since the file was last quiet
         self.verifiable = True  # the last-write range/hash reliably describe the data on disk
+        # The file this one's inode was renamed from while mutations dispatched on that name were in flight: they
+        # opened the inode before the rename and may still land here, whatever happens to this name meanwhile
+        self.renamed_from = None
         # Each delete/rename of the name starts a new incarnation. Results of operations dispatched in an older
         # incarnation, or while a removal was in flight (its order on the server is unknown), must not update it.
         self.ns_gen = 0  # bumped on every dispatched delete/rename of this name
@@ -297,8 +307,20 @@ class File(object):
         if not ok:
             self.write_overlap = True
         if self.pending_writes == 0:
-            self.verifiable = not self.write_overlap
+            self.verifiable = not self.write_overlap and not self.writes_in_flight()
             self.write_overlap = False
+
+    def writes_in_flight(self):
+        """Data mutations that may still land on this file's inode: its own or ones dispatched on a name it was
+        renamed from. The rename chain is dropped once nothing on it is pending."""
+        seen, f = set(), self
+        while f is not None and f not in seen:
+            if f.pending_writes:
+                return True
+            seen.add(f)
+            f = f.renamed_from
+        self.renamed_from = None
+        return False
 
     def begin_remove(self):
         """A delete/rename of this name was dispatched. Whatever is created under the name afterwards starts

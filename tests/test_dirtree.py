@@ -62,6 +62,17 @@ def test_dir_is_renamed_only_after_the_jobs_beneath_it_drain():
     assert dt.get_dir(old_path) is None
 
 
+def test_dir_that_never_drains_is_given_up(monkeypatch):
+    """Seen in the lab: jobs that never returned kept the first directory picked locked for the whole run."""
+    dt = DirTree()
+    stuck = make_dir(dt)
+    stuck.busy = 1
+    assert dt.drained_dir() is None and stuck.locked
+    monkeypatch.setattr(dirtree.time, 'monotonic', lambda: float('inf'))
+    assert dt.drained_dir() is None
+    assert not stuck.locked and dt.get_random_dir() is stuck
+
+
 def test_retired_dir_is_forgotten_but_its_subdirs_still_resolve():
     dt = DirTree()
     parent = make_dir(dt)

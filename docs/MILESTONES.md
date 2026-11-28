@@ -408,9 +408,26 @@ architecture review (Nov 28), not started.
       0.8 s later, after the jobs beneath drained). Try to reproduce with
       two mounts: loop a cross-directory rename-over onto a name while
       renaming that name away and back.
-- [ ] Draining is a stall of up to the slowest operation in the directory
-      (truncates take 5-30 s on the lab cluster); watch whether `rename_dir`/`rmdir`
-      at 1% leave directories locked for long.
+- [x] Draining stall. In the 10:17 lab run, 129 of 2,518 jobs never
+      returned; some had run for the whole 3 minutes. Every top-level
+      directory had one beneath it, so the first directory picked stayed
+      locked all run: 2 `rmdir`s, 0 `rename_dir`s. A directory that has not
+      drained within `DRAIN_TIMEOUT` (30 s) is now unlocked and another is
+      tried.
+- [ ] **Jobs that never return (lab, 10:17).** 129 jobs had no result
+      by the end of a 180 s run, the oldest dispatched at 10:17:25. They
+      stay under the 300 s deadline, so nothing reports them. Check the
+      client logs for which side hangs, and consider reporting jobs still
+      in flight at shutdown.
+- [x] **False hash mismatch: a mutation in flight follows the inode through
+      renames (lab, 10:17).** A truncate on a hot file took 88 s. While
+      it ran, the file was renamed and then moved over another name; a
+      clean write to that name made it verifiable, and then the truncate
+      landed (same inode, size 256 GiB) and the next read found EOF. The
+      model tracks names, so it lost the pending truncate. A file renamed
+      while mutations on its source are pending now links back to the
+      source (`File.renamed_from`) and stays unverifiable until they
+      finish.
 - [ ] Directory listings compared with the expected names (minus names with
       operations in flight).
 - [ ] `stat` size and inode compared across mounts; hard links and symlinks

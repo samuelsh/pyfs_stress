@@ -159,7 +159,9 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=4, strict=False,
                                                                         contended_op_ratio=contended_op_ratio)
     try:
-        assert wait_for(lambda: controller.test_stats['success']['read'] > 50, timeout=30)
+        stats = controller.test_stats
+        assert wait_for(lambda: stats['success']['read'] > 50 and stats['success']['rename_dir']
+                        and stats['success']['rmdir'] and stats['failed']['rmdir'], timeout=30)
     finally:
         stop_event.set()
         run_thread.join(timeout=10)

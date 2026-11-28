@@ -213,6 +213,8 @@ def rename_success(logger, incoming_message, dir_tree, request):
     new_file.creation_time = _message_time(incoming_message)
     # Content is unchanged by rename, unless a write to the old name was in flight at dispatch or dispatched since
     new_file.verifiable = bool(request.get('verify_data')) and rfile.write_gen == request['wgen']
+    if rfile.writes_in_flight():
+        new_file.renamed_from = rfile
     logger.debug(f"File {request['target']} is renamed to {new_file.name}")
     return False
 
@@ -227,6 +229,8 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
     if dst_file is None:
         logger.debug(f"Destination {request['rename_dest']} is no longer tracked, skipping")
         return False
+    if src_file is not None and src_file.writes_in_flight():
+        dst_file.renamed_from = src_file
     if not _same_incarnation(dst_file, request, prefix='dst_'):
         dst_file.end_write(False)
         return False
