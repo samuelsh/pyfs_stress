@@ -50,6 +50,10 @@ def _expect_file(data, f, removes=False):
     data['verify_exists'] = f.ondisk and f.ns_quiet
     data['ns_quiet'] = f.ns_quiet
     data['handles_quiet'] = f.handles_quiet
+    # Nothing else touches an exclusive file while the request runs, so the inode and size it sees must match
+    data['exclusive'] = bool(f.ondisk) and f.ns_quiet and not f.contended and not f.writes_in_flight()
+    data['expect_ino'] = f.ino if data['exclusive'] else None
+    data['expect_size'] = f.size if data['exclusive'] and f.size_known else None
     if removes:
         f.begin_remove()
     data['ns_gen'] = f.ns_gen

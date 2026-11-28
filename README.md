@@ -140,7 +140,9 @@ must be found at its new path with its data; `rmdir` must succeed on a directory
 fail on one known to hold a file or subdirectory. `list` compares the file names in a directory
 (NFS `.nfs*` files aside) with the expected ones, skipping names that had an operation in flight while the
 listing could have run and names of hot files. Subdirectory names are compared unless a subdirectory was
-created, renamed or removed meanwhile.
+created, renamed or removed meanwhile. The inode seen by `stat`, `read`, `write` and `truncate`, and the size
+seen by the last three (they open the file, so NFS close-to-open gives fresh attributes), must match what
+earlier operations on any mount established.
 
 The controller sends at most one operation at a time per file (a rename over an existing file holds
 both), so it knows exactly what each read should return. Same-file races come from a few hot files per

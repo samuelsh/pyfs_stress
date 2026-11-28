@@ -70,7 +70,8 @@ def response_action(logger, incoming_message, dir_tree, request):
     action = incoming_message['action']
     locked_dir = dir_tree.get_dir(request['target']) if action in DIR_ACTIONS else None
     if incoming_message['result'] == 'success':
-        critical = SUCCESS_HANDLERS[action](logger, incoming_message, dir_tree, request)
+        critical = _check_observed(logger, incoming_message, dir_tree, request)
+        critical = SUCCESS_HANDLERS[action](logger, incoming_message, dir_tree, request) or critical
     else:
         critical = handle_failure(logger, incoming_message, dir_tree, request)
     if locked_dir is not None:
@@ -101,6 +102,37 @@ def response_action(logger, incoming_message, dir_tree, request):
     return bool(critical)
 
 
+SIZE_CHECKED = ('read', 'write', 'truncate')  # see the size at open, which NFS close-to-open makes fresh
+
+
+def _check_observed(logger, incoming_message, dir_tree, request):
+    """The inode and size an operation on an exclusive file saw before acting must be what earlier operations on
+    any mount established; then they are adopted, so values left unknown are learned again. A bare stat may see
+    attributes cached for up to acregmax, so it only checks the inode."""
+    seen = incoming_message['data']
+    if 'ino' not in seen or not request.get('exclusive'):
+        return False
+    action = incoming_message['action']
+    checks = [('inode', seen['ino'], request['expect_ino'])]
+    if action in SIZE_CHECKED:
+        checks.append(('size', seen['seen_size'], request['expect_size']))
+    critical = False
+    for what, got, expected in checks:
+        if expected is None:
+            continue
+        dir_tree.observed_checks[what] += 1
+        if got != expected:
+            logger.error(f"{action} of {request['target']} (mount {incoming_message.get('mount_point')}) saw {what} "
+                         f"{got}, expected {expected}")
+            critical = True
+    _, f = _lookup(dir_tree, request['target'])
+    if f is not None and _same_incarnation(f, request):
+        f.ino = seen['ino']
+        if action in SIZE_CHECKED:
+            f.size, f.size_known = seen['seen_size'], True
+    return critical
+
+
 def mkdir_success(logger, incoming_message, dir_tree, request):
     syncdir = dir_tree.get_dir(request['target'])
     if syncdir is None:
@@ -126,6 +158,7 @@ def touch_success(logger, incoming_message, dir_tree, request):
         logger.debug(f"Touch of {request['target']} raced a delete/rename, existence unknown")
         return False
     f.ondisk = True
+    f.size = max(f.size, 1)  # touch writes one byte
     f.creation_time = _message_time(incoming_message)
     f.uuid = uuid.uuid4().hex[-5:]  # Unique session ID, will be modified on each file modify action
     logger.debug(f"File {request['target']} is synced. Directory holds {syncdir.size} files")
@@ -233,6 +266,7 @@ def truncate_success(logger, incoming_message, dir_tree, request):
         wfile.data_pattern_len = 0
         wfile.data_pattern_hash = EMPTY_HASH
     wfile.end_write(bool(request.get('verify_data')))
+    wfile.size_known = True
     logger.debug(f"Truncating file {request['target']} to {wfile.size} bytes")
     return False
 
@@ -258,6 +292,8 @@ def rename_success(logger, incoming_message, dir_tree, request):
     new_file.verifiable = bool(request.get('verify_data')) and rfile.write_gen == request['wgen']
     if rfile.writes_in_flight():
         new_file.renamed_from = rfile
+    if rfile.contended:  # overlapping results may have settled its inode and size wrongly
+        new_file.ino, new_file.size_known = None, False
     logger.debug(f"File {request['target']} is renamed to {new_file.name}")
     return False
 
@@ -278,6 +314,8 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
         dst_file.end_write(False)
         return False
     dst_file.set_data_state(request['src_state'])
+    if src_file is None or src_file.contended:
+        dst_file.ino, dst_file.size_known = None, False
     dst_file.ondisk = True
     dst_file.modify_time = _message_time(incoming_message)
     dst_file.end_write(src_ok)
@@ -403,7 +441,7 @@ def handle_failure(logger, incoming_message, dir_tree, request):
     if action in ('touch', 'write'):
         _, f = _lookup(dir_tree, request['target'])
         if f is not None and not f.ondisk:
-            f.ondisk = None  # it may have created the file before failing
+            f.ondisk, f.size_known = None, False  # it may have created the file before failing
     if code in BENIGN_ERRORS.get(action, set()):
         return False
     if action == 'rmdir' and code in (errno.ENOTEMPTY, errno.EEXIST):  # POSIX allows either

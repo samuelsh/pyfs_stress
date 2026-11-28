@@ -45,6 +45,7 @@ class DirTree(object):
         self.seq = 0  # bumped on every dispatch; File.last_active compares against it
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         self.listed_names_checked = 0
+        self.observed_checks = Counter()  # inode and size seen by operations, compared with the expected ones
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
         self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
         self._write_ids = itertools.count(1)
@@ -289,6 +290,8 @@ class File(object):
         self.modify_time = None
         self.ondisk = False
         self.size = 0
+        self.size_known = True  # size is exact: no failed or overlapping data mutation since it was last set
+        self.ino = None  # inode seen by an exclusive operation; kept across renames
         self.slot = None  # index in Directory._files
         self.busy = 0  # dispatched jobs involving this file that have no result yet
         self.last_active = 0  # DirTree.seq when a job involving this file was last dispatched or finished
@@ -321,6 +324,7 @@ class File(object):
     def begin_write(self):
         if self.pending_writes or self.pending_removes:
             self.write_overlap = True
+            self.size_known = False
         self.pending_writes += 1
         self.write_gen += 1
         self.verifiable = False
@@ -329,6 +333,7 @@ class File(object):
         self.pending_writes = max(0, self.pending_writes - 1)
         if not ok:
             self.write_overlap = True
+            self.size_known = False
         if self.pending_writes == 0:
             self.verifiable = not self.write_overlap and not self.writes_in_flight()
             self.write_overlap = False
@@ -389,7 +394,8 @@ class File(object):
 
     def data_state(self):
         return {'write_id': self.write_id, 'chunk_size': self.data_pattern_len,
-                'hash': self.data_pattern_hash, 'offset': self.data_pattern_offset, 'size': self.size}
+                'hash': self.data_pattern_hash, 'offset': self.data_pattern_offset, 'size': self.size,
+                'size_known': self.size_known, 'ino': self.ino}
 
     def set_data_state(self, state):
         self.write_id = state['write_id']
@@ -397,6 +403,9 @@ class File(object):
         self.data_pattern_hash = state['hash']
         self.data_pattern_offset = state['offset']
         self.size = state['size']
+        self.size_known = state['size_known']
+        self.ino = state['ino']
 
 
-EMPTY_DATA_STATE = {'write_id': 0, 'chunk_size': 0, 'hash': EMPTY_HASH, 'offset': 0, 'size': 0}
+EMPTY_DATA_STATE = {'write_id': 0, 'chunk_size': 0, 'hash': EMPTY_HASH, 'offset': 0, 'size': 0,
+                    'size_known': True, 'ino': None}

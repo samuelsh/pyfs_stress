@@ -316,7 +316,8 @@ class Controller(object):
             f"{self.test_stats['success']['total']} succeeded, {self.test_stats['failed']['total']} failed, "
             f"{self.critical_errors} critical errors; successful reads: {checks['verified']} verified, "
             f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified; "
-            f"{self._dir_tree.listed_names_checked} listed names checked")
+            f"{self._dir_tree.listed_names_checked} listed names checked; inode checked "
+            f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}")
 
     def _check_read_coverage(self):
         """A run that verifies (almost) no data must not pass just because it found no corruption."""

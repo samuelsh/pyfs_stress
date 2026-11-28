@@ -395,6 +395,60 @@ def test_listing_racing_a_removal_is_not_judged(plain, remove, listed_first):
         complete_held(plain, work, held, remove_msg)
 
 
+def pin(harness, monkeypatch, name):
+    d = harness.only_dir()
+    monkeypatch.setattr(d, 'get_random_file', lambda: d.get_file_by_name(name))
+
+
+def test_replaced_inode_is_detected(plain, monkeypatch):
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    work, _, critical = plain.run('read')
+    assert not critical and work['data']['expect_ino'] is not None
+    path = plain.path_of(work['data']['target'])
+    shutil.copy(path, path + '.new')
+    os.replace(path + '.new', path)  # same name and data, another inode
+    assert plain.run('stat')[2] is True
+    assert plain.run('stat')[2] is False, "the inode seen is adopted, so it is reported once"
+
+
+def test_size_change_is_detected_by_operations_that_open_the_file(plain, monkeypatch):
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    work, msg, _ = plain.run('read')
+    os.truncate(plain.path_of(work['data']['target']), msg['data']['seen_size'] + 1)
+    assert plain.run('stat')[2] is False  # a bare stat may see cached attributes, so it checks the inode only
+    assert plain.run('read')[2] is True
+
+
+def test_inode_follows_renames(plain, monkeypatch):
+    src, dst = file_names(plain)[:2]
+    pin(plain, monkeypatch, src)
+    ino = plain.run('stat')[1]['data']['ino']
+    moved = plain.run('rename')[1]['data']['rename_dest']
+    pin(plain, monkeypatch, moved)
+    stat = plain.dispatch('stat')
+    assert stat['data']['expect_ino'] == ino and plain.complete(stat, plain.execute(stat)) is False
+    work = dispatch_rename_over(plain, monkeypatch, moved, dst)
+    assert plain.complete(work, plain.execute(work)) is False
+    pin(plain, monkeypatch, dst)
+    stat = plain.dispatch('stat')
+    assert stat['data']['expect_ino'] == ino and plain.complete(stat, plain.execute(stat)) is False
+
+
+def test_failed_write_leaves_the_size_unknown_until_seen_again(plain, monkeypatch):
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    work = plain.dispatch('write')
+    msg = plain.execute(work)
+    msg.update(result='failed', error_code=errno.EIO, error_message='EIO')
+    assert plain.complete(work, msg) is True
+    read = plain.dispatch('read')
+    assert read['data']['expect_size'] is None
+    plain.complete(read, plain.execute(read))
+    assert plain.dispatch('read')['data']['expect_size'] is not None
+
+
 def mkdir_under(harness, monkeypatch, parent):
     choice = random.choice
     with monkeypatch.context() as m:

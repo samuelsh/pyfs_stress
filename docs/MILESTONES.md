@@ -449,8 +449,16 @@ architecture review (Nov 28), not started.
       23 s, touch 0.6 s on average); listings took 0.5% of worker time.
       With subdirectories (13:18): 11,731 operations, 142 listings, 10,974
       names checked, 0 critical errors.
-- [ ] `stat` size and inode compared across mounts; hard links and symlinks
-      if wanted.
+- [x] Inode and size compared across mounts. `stat`, `read`, `write` and
+      `truncate` report the inode and size they saw before acting; on an
+      exclusive file they must match what earlier operations on any mount
+      established (inode kept across rename and rename-over, size from
+      touch, writes and truncates). Size is not checked on bare `stat`: it
+      may see attributes cached up to `acregmax`, while operations that
+      open the file get fresh ones (close-to-open). Values left unknown
+      (failed mutation, hot source of a rename) are learned from the next
+      operation that sees them.
+- [ ] Hard links and symlinks, if wanted.
 - [ ] Re-read old data. Only ~10 directories are active and a directory is
       never checked again after 10,000 touches, so data written long ago is
       never re-read. Add slow background re-reads of retired directories.
