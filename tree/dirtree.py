@@ -38,6 +38,7 @@ class DirTree(object):
         self.root.ondisk = True
         self.active = []  # created on disk and not retired: these take file operations
         self._draining = None  # locked for a rename or rmdir, waiting for the jobs beneath it to finish
+        self._mkdir_in_flight = False
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
         self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
@@ -48,13 +49,22 @@ class DirTree(object):
 
     def new_dir(self):
         """Track a new directory under the root or an active directory not yet at MAX_DIR_DEPTH, for a mkdir to
-        create. None once enough directories are active."""
-        if len(self.active) > MAX_ACTIVE_DIRS:
+        create. One mkdir at a time, so the tree nests instead of starting with a burst of top-level directories;
+        None while one is in flight or once enough directories are active."""
+        if self._mkdir_in_flight or len(self.active) >= MAX_ACTIVE_DIRS:
             return None
         parent = random.choice([self.root] + [d for d in self.active if d.depth < MAX_DIR_DEPTH and not d.blocked])
         d = Directory(self.file_names, self.contended_op_ratio, parent=parent)
         parent.children[d.name] = d
+        self._mkdir_in_flight = True
         return d
+
+    def mkdir_finished(self, path):
+        """The mkdir of path has a result; a directory it failed to create is forgotten."""
+        self._mkdir_in_flight = False
+        d = self.get_dir(path)
+        if d is not None and not d.ondisk:
+            del d.parent.children[d.name]
 
     def get_dir(self, path):
         """The tracked directory at path, or None if it is unknown or retired."""

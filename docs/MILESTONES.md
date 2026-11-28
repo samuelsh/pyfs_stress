@@ -393,6 +393,21 @@ architecture review (Nov 28), not started.
       succeed. A directory holding a subdirectory or an existing non-hot
       file must fail with `ENOTEMPTY`/`EEXIST`; otherwise either outcome is
       accepted. `iops_rw` and `metadata` give each 1%.
+- [x] One `mkdir` in flight at a time. The first lab run (10:09) started
+      with a burst of 25 top-level directories (every other action needs an
+      existing directory, and the limit only counted created ones), so
+      nothing nested and `rmdir` never found an empty directory. The
+      controller now processes results whenever it cannot build a job.
+- [ ] **Possible rename atomicity violation (lab, 10:09:52).** On a hot
+      file, `rename_exist` of another file onto it through VIP .3 and a
+      `rename` of it through VIP .4 ran at the same moment (both finished
+      at 52.372); the `rename` got `ENOENT`. POSIX: when the target exists
+      it is replaced atomically, with no point at which another process
+      finds it missing. The source of the rename-over was in another
+      directory. Not caused by the directory rename of the parent (sent
+      0.8 s later, after the jobs beneath drained). Try to reproduce with
+      two mounts: loop a cross-directory rename-over onto a name while
+      renaming that name away and back.
 - [ ] Draining is a stall of up to the slowest operation in the directory
       (truncates take 5-30 s on the lab cluster); watch whether `rename_dir`/`rmdir`
       at 1% leave directories locked for long.

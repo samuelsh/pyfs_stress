@@ -75,6 +75,8 @@ def response_action(logger, incoming_message, dir_tree, request):
         critical = handle_failure(logger, incoming_message, dir_tree, request)
     if locked_dir is not None:
         locked_dir.locked = False
+    if action == 'mkdir':
+        dir_tree.mkdir_finished(request['target'])
     if action in REMOVING_ACTIONS:
         _, source = _lookup(dir_tree, request['target'])
         if source is not None:

@@ -7,6 +7,13 @@ from tree import dirtree
 from tree.dirtree import HOT_FILES_PER_DIR, DirTree, Directory, File
 
 
+def make_dir(dt):
+    d = dt.new_dir()
+    dt.activate(d)
+    dt.mkdir_finished(d.path)
+    return d
+
+
 def test_new_dirs_nest_under_active_dirs_up_to_max_depth():
     dt = DirTree()
     assert dt.get_random_dir() is None
@@ -18,24 +25,27 @@ def test_new_dirs_nest_under_active_dirs_up_to_max_depth():
         assert d.path == f'{d.parent.path}/{d.name}' and len(d.name) == 64
         assert dt.get_dir(d.path) is d
         dt.activate(d)
-        assert len(dt.active) <= dirtree.MAX_ACTIVE_DIRS + 1
+        dt.mkdir_finished(d.path)
+        assert len(dt.active) <= dirtree.MAX_ACTIVE_DIRS
     depths = {d.depth for d in dt.active}
     assert max(depths) == dirtree.MAX_DIR_DEPTH and min(depths) >= 1
 
 
-def test_dir_is_not_picked_before_mkdir_succeeds():
+def test_one_mkdir_at_a_time_and_failed_ones_are_forgotten():
     dt = DirTree()
     d = dt.new_dir()
     assert dt.get_dir(d.path) is d and not d.ondisk
     assert dt.get_random_dir() is None
-    dt.activate(d)
+    assert dt.new_dir() is None
+    dt.mkdir_finished(d.path)  # failed: never activated
+    assert dt.get_dir(d.path) is None
+    d = make_dir(dt)
     assert dt.get_random_dir() is d
 
 
 def test_dir_is_renamed_only_after_the_jobs_beneath_it_drain():
     dt = DirTree()
-    parent = dt.new_dir()
-    dt.activate(parent)
+    parent = make_dir(dt)
     child = Directory(dt.file_names, parent=parent)
     parent.children[child.name] = child
     dt.activate(child)
@@ -54,8 +64,7 @@ def test_dir_is_renamed_only_after_the_jobs_beneath_it_drain():
 
 def test_retired_dir_is_forgotten_but_its_subdirs_still_resolve():
     dt = DirTree()
-    parent = dt.new_dir()
-    dt.activate(parent)
+    parent = make_dir(dt)
     child = Directory(dt.file_names, parent=parent)
     parent.children[child.name] = child
     dt.activate(child)

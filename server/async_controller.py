@@ -167,6 +167,8 @@ class Controller(object):
                 yield self._work_to_requeue.pop()
             request_data = request_action(action, self.logger, self._dir_tree, io_type=io_type)
             if not request_data:
+                # e.g. at start only mkdir can build a job and one is in flight: its result must get processed
+                self._process_incoming_messages()
                 continue
             job = Job({'action': action, 'data': request_data}, involved(self._dir_tree, request_data))
             for x in job.held:
