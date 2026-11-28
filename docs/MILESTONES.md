@@ -447,6 +447,8 @@ architecture review (Nov 28), not started.
       First lab run (10:49): 31 listings, 470 names checked, 0 critical
       errors. Only 1,977 operations: a slow cluster phase again (truncate
       23 s, touch 0.6 s on average); listings took 0.5% of worker time.
+      With subdirectories (13:18): 11,731 operations, 142 listings, 10,974
+      names checked, 0 critical errors.
 - [ ] `stat` size and inode compared across mounts; hard links and symlinks
       if wanted.
 - [ ] Re-read old data. Only ~10 directories are active and a directory is
