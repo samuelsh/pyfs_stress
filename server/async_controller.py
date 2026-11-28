@@ -85,6 +85,7 @@ class Controller(object):
                 'rename': 0,
                 'rename_exist': 0,
                 'rename_dir': 0,
+                'rmdir': 0,
                 'truncate': 0
 
             }, 'failed': {
@@ -99,6 +100,7 @@ class Controller(object):
                 'rename': 0,
                 'rename_exist': 0,
                 'rename_dir': 0,
+                'rmdir': 0,
                 'truncate': 0
 
             }}

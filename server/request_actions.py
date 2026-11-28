@@ -24,6 +24,7 @@ def request_action(action, logger, dir_tree, **kwargs):
         "rename": rename_request,
         "rename_exist": rename_exist_request,
         "rename_dir": rename_dir_request,
+        "rmdir": rmdir_request,
         "truncate": truncate_request
     }[action](logger, dir_tree, **kwargs)
 
@@ -230,11 +231,19 @@ def rename_exist_request(logger, dir_tree, **kwargs):
 
 
 def rename_dir_request(logger, dir_tree, **kwargs):
-    rdir = dir_tree.dir_to_rename()
+    rdir = dir_tree.drained_dir()
     if not rdir:
         return None
     return {'target': rdir.path, 'new_name': shell_utils.StringUtils.get_random_string_nospec(64),
             'verify_exists': rdir.ondisk}
+
+
+def rmdir_request(logger, dir_tree, **kwargs):
+    rdir = dir_tree.drained_dir(prefer_empty=True)
+    if not rdir:
+        return None
+    return {'target': rdir.path, 'verify_exists': rdir.ondisk, 'verify_empty': rdir.known_empty,
+            'verify_nonempty': rdir.known_nonempty}
 
 
 def truncate_request(logger, dir_tree, **kwargs):

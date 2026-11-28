@@ -37,7 +37,7 @@ class DirTree(object):
         self.root = Directory(self.file_names)
         self.root.ondisk = True
         self.active = []  # created on disk and not retired: these take file operations
-        self._draining = None  # locked for a rename, waiting for the jobs beneath it to finish
+        self._draining = None  # locked for a rename or rmdir, waiting for the jobs beneath it to finish
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
         self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
@@ -85,12 +85,13 @@ class DirTree(object):
         d = random.choice(self.active)
         return None if d.blocked else d
 
-    def dir_to_rename(self):
-        """An active directory with nothing in flight beneath it, or None. The pick is locked at once so nothing new
-        starts beneath it; later calls return None until its jobs have drained, then return it. The caller unlocks
-        it when the rename's result is processed."""
+    def drained_dir(self, prefer_empty=False):
+        """An active directory with nothing in flight beneath it, for a rename or rmdir, or None. The pick is locked
+        at once so nothing new starts beneath it; later calls return None until its jobs have drained, then return
+        it. The caller unlocks it when the result is processed."""
         if self._draining is None:
-            d = self.get_random_dir()
+            empty = [d for d in self.active if d.known_empty and not d.blocked] if prefer_empty else []
+            d = random.choice(empty) if empty else self.get_random_dir()
             if d is None:
                 return None
             d.locked = True
@@ -104,6 +105,10 @@ class DirTree(object):
             return None
         return d
 
+    def remove(self, d):
+        del d.parent.children[d.name]
+        self.active.remove(d)
+
 
 class Directory(object):
     def __init__(self, file_names_generator, contended_op_ratio=0, parent=None):
@@ -116,7 +121,8 @@ class Directory(object):
         self.ondisk = False
         self.retired = False
         self.busy = 0  # dispatched jobs on this directory or anything beneath it that have no result yet
-        self.locked = False  # a rename of this directory is draining or in flight
+        self.locked = False  # a rename or rmdir of this directory is draining or in flight
+        self.had_files = False
         self.size = 0
         self.files_dict = {}
         self._files = []  # files_dict's values, for O(1) random picks; File.slot is the index
@@ -152,7 +158,19 @@ class Directory(object):
         self._name = new_name
         self.parent.children[new_name] = self
 
+    @property
+    def known_empty(self):
+        """No file was ever tracked here and no subdirectory was created."""
+        return not self.had_files and not any(c.ondisk for c in self.children.values())
+
+    @property
+    def known_nonempty(self):
+        """Holds a subdirectory or an exclusive file that exists. Exact only with nothing in flight beneath it; hot
+        files are left out because overlapping results may have settled their existence wrongly."""
+        return any(c.ondisk for c in self.children.values()) or any(f.ondisk and not f.contended for f in self._files)
+
     def _add(self, f):
+        self.had_files = True
         old = self.files_dict.get(name_hash(f.name))
         if old is None:
             f.slot = len(self._files)

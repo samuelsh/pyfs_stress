@@ -383,7 +383,19 @@ architecture review (Nov 28), not started.
       depth. A stable file ID was not needed: each `File` object is already
       an identity, rename copies the data state to the new name, and write
       ids in the stamps tell which write a block came from.
-- [ ] Directory rename and `rmdir`.
+- [x] Directory rename and `rmdir` (Nov 28). Every job holds busy the
+      directories on its path as well as its files. `rename_dir`/`rmdir`
+      lock a picked directory at once (nothing new starts beneath it) and
+      are sent once its jobs have drained, one directory at a time; later
+      picks of that action return nothing meanwhile. After a rename every
+      file below is expected at its new path with the same data. `rmdir`
+      prefers directories nothing was ever created in: there it must
+      succeed. A directory holding a subdirectory or an existing non-hot
+      file must fail with `ENOTEMPTY`/`EEXIST`; otherwise either outcome is
+      accepted. `iops_rw` and `metadata` give each 1%.
+- [ ] Draining is a stall of up to the slowest operation in the directory
+      (truncates take 5-30 s on the lab cluster); watch whether `rename_dir`/`rmdir`
+      at 1% leave directories locked for long.
 - [ ] Directory listings compared with the expected names (minus names with
       operations in flight).
 - [ ] `stat` size and inode compared across mounts; hard links and symlinks

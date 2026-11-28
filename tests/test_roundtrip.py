@@ -6,6 +6,7 @@ import logging
 import os
 import posixpath
 import random
+import shutil
 import subprocess
 import sys
 import threading
@@ -532,6 +533,47 @@ def test_enoent_on_directory_rename_is_detected(h):
     os.rename(h.path_of(work['data']['target']), h.path_of('/elsewhere'))
     assert h.complete(work, h.execute(work)) is True
     assert not h.only_dir().locked
+
+
+@pytest.fixture
+def fresh(tmp_path):
+    harness = Harness(str(tmp_path))
+    harness.run('mkdir')
+    return harness
+
+
+def test_rmdir_removes_a_directory_nothing_was_created_in(fresh):
+    work, msg, critical = fresh.run('rmdir')
+    assert work['data']['verify_empty'] is True
+    assert msg['result'] == 'success' and not critical
+    assert fresh.dir_tree.active == [] and not os.path.exists(fresh.path_of(work['data']['target']))
+
+
+def test_rmdir_failing_on_a_directory_nothing_was_created_in_is_critical(fresh):
+    work = fresh.dispatch('rmdir')
+    open(fresh.path_of(work['data']['target'] + '/intruder'), 'w').close()
+    msg = fresh.execute(work)
+    assert msg['error_code'] in (errno.ENOTEMPTY, errno.EEXIST)
+    assert fresh.complete(work, msg) is True
+    assert not fresh.only_dir().locked
+
+
+def test_rmdir_of_a_directory_with_files_fails_benignly(h):
+    for _ in range(dirtree.HOT_FILES_PER_DIR):  # hot files don't count as known to exist
+        h.run('touch')
+    work, msg, critical = h.run('rmdir')
+    assert work['data']['verify_nonempty'] is True
+    assert msg['result'] == 'failed' and not critical
+    assert h.only_dir() is not None
+
+
+def test_rmdir_removing_a_directory_with_files_is_critical(h):
+    for _ in range(dirtree.HOT_FILES_PER_DIR):
+        h.run('touch')
+    work = h.dispatch('rmdir')
+    shutil.rmtree(h.path_of(work['data']['target']))
+    os.mkdir(h.path_of(work['data']['target']))
+    assert h.complete(work, h.execute(work)) is True
 
 
 def test_operations_work_in_nested_directories(tmp_path):

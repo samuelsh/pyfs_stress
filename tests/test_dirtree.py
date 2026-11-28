@@ -41,11 +41,11 @@ def test_dir_is_renamed_only_after_the_jobs_beneath_it_drain():
     dt.activate(child)
     dt.active.remove(child)  # only parent can be picked
     parent.busy = 1  # e.g. a write in child holds child and parent
-    assert dt.dir_to_rename() is None
+    assert dt.drained_dir() is None
     assert parent.locked and child.blocked
     assert dt.get_random_dir() is None and dt.new_dir().parent is dt.root
     parent.busy = 0
-    assert dt.dir_to_rename() is parent
+    assert dt.drained_dir() is parent
     old_path = child.path
     parent.rename('renamed')
     assert child.path == '/renamed/' + child.name and dt.get_dir(child.path) is child

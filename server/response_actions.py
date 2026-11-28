@@ -62,18 +62,19 @@ def _same_incarnation(f, request, prefix=''):
 
 
 REMOVING_ACTIONS = ('delete', 'rename', 'rename_exist')
+DIR_ACTIONS = ('rename_dir', 'rmdir')  # run on a locked directory with nothing in flight beneath it
 
 
 def response_action(logger, incoming_message, dir_tree, request):
     """Process a client response message. Returns True if a critical (unexpected) error was detected."""
     action = incoming_message['action']
-    renamed_dir = dir_tree.get_dir(request['target']) if action == 'rename_dir' else None
+    locked_dir = dir_tree.get_dir(request['target']) if action in DIR_ACTIONS else None
     if incoming_message['result'] == 'success':
         critical = SUCCESS_HANDLERS[action](logger, incoming_message, dir_tree, request)
     else:
         critical = handle_failure(logger, incoming_message, dir_tree, request)
-    if renamed_dir is not None:
-        renamed_dir.locked = False
+    if locked_dir is not None:
+        locked_dir.locked = False
     if action in REMOVING_ACTIONS:
         _, source = _lookup(dir_tree, request['target'])
         if source is not None:
@@ -245,6 +246,17 @@ def rename_dir_success(logger, incoming_message, dir_tree, request):
     return False
 
 
+def rmdir_success(logger, incoming_message, dir_tree, request):
+    rdir = dir_tree.get_dir(request['target'])
+    if rdir is not None:
+        dir_tree.remove(rdir)
+    if request.get('verify_nonempty'):
+        logger.error(f"Result Verify FAILED: rmdir removed {request['target']}, which held a file or directory")
+        return True
+    logger.debug(f"Directory {request['target']} is removed")
+    return False
+
+
 SUCCESS_HANDLERS = {
     'mkdir': mkdir_success,
     'touch': touch_success,
@@ -256,6 +268,7 @@ SUCCESS_HANDLERS = {
     'rename': rename_success,
     'rename_exist': rename_exist_success,
     'rename_dir': rename_dir_success,
+    'rmdir': rmdir_success,
     'truncate': truncate_success,
 }
 
@@ -270,6 +283,7 @@ BENIGN_ERRORS = {
     'rename':       {error_codes.NO_TARGET, errno.EEXIST},
     'rename_exist': {error_codes.NO_TARGET, errno.EEXIST, error_codes.SAMEFILE},
     'rename_dir':   set(),
+    'rmdir':        set(),
     'truncate':     {error_codes.NO_TARGET, errno.EEXIST, errno.EAGAIN},
 }
 
@@ -293,16 +307,16 @@ def _settle_failed_mutation(action, dir_tree, request):
 
 def _check_enoent(logger, incoming_message, dir_tree, request):
     action = incoming_message['action']
-    if action in ('list', 'rename_dir'):
+    if action in ('list',) + DIR_ACTIONS:
         node, f = dir_tree.get_dir(request['target']), None
     else:
         node, f = _lookup(dir_tree, request['target'])
     if node is None:
         logger.debug(f"Result verify OK: directory of {request['target']} is no longer tracked")
         return False
-    # Directories are never removed from disk, and are only renamed with nothing in flight beneath them, so ENOENT
-    # on a synced directory is always unexpected. touch creates the file, so its ENOENT is about the directory too.
-    if action in ('list', 'touch', 'rename_dir'):
+    # Directories are only renamed or removed with nothing in flight beneath them, so ENOENT on a synced directory
+    # is always unexpected. touch creates the file, so its ENOENT is about the directory too.
+    if action in ('list', 'touch') + DIR_ACTIONS:
         if request.get('verify_exists'):
             logger.error(f"Result Verify FAILED: {action} got ENOENT on {request['target']}, "
                          f"but the directory is on disk")
@@ -338,6 +352,12 @@ def handle_failure(logger, incoming_message, dir_tree, request):
     code = incoming_message['error_code']
     _settle_failed_mutation(action, dir_tree, request)
     if code in BENIGN_ERRORS.get(action, set()):
+        return False
+    if action == 'rmdir' and code in (errno.ENOTEMPTY, errno.EEXIST):  # POSIX allows either
+        if request.get('verify_empty'):
+            logger.error(f"Result Verify FAILED: rmdir of {request['target']} got {incoming_message['error_message']}, "
+                         f"but nothing was ever created in it")
+            return True
         return False
     if code in STALE_HANDLE_ERRORS:
         if _stale_handle_raced(dir_tree, request):

@@ -134,7 +134,10 @@ A critical error is logged to `logs/controller_error.log`. Without `--strict` th
 exits with `1` at the end; with `--strict` it stops at the first critical error.
 
 Directories are nested up to 3 levels below the export; about 10 of them take file operations at a time,
-and a directory is retired (left on disk, no longer used) after 10,000 touches.
+and a directory is retired (left on disk, no longer used) after 10,000 touches. `rename_dir` and `rmdir`
+lock a directory, wait until nothing beneath it is in flight, then run: after a rename every file below it
+must be found at its new path with its data; `rmdir` must succeed on a directory nothing was created in and
+fail on one known to hold a file or subdirectory.
 
 The controller sends at most one operation at a time per file (a rename over an existing file holds
 both), so it knows exactly what each read should return. Same-file races come from a few hot files per

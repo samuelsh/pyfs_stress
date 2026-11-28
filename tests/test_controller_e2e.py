@@ -32,7 +32,7 @@ from tree.dirtree import DirTree, Directory, File  # noqa: E402
 WORKLOAD = {
     "io_types": {"sequential": 100},
     "file_ops": {"mkdir": 5, "list": 5, "delete": 5, "touch": 15, "stat": 5, "read": 20, "rename": 5,
-                 "rename_exist": 5, "rename_dir": 5, "write": 25, "truncate": 5},
+                 "rename_exist": 5, "rename_dir": 5, "rmdir": 5, "write": 20, "truncate": 5},
 }
 
 
@@ -173,6 +173,7 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     assert sum(checks.values()) == controller.test_stats['success']['read']
     assert not overlapped, "a job was dispatched on an exclusive file or under a directory being renamed"
     assert controller.test_stats['success']['rename_dir'] > 0
+    assert controller.test_stats['success']['rmdir'] > 0 and controller.test_stats['failed']['rmdir'] > 0
     assert any(d.hot for d in controller.dir_tree.active) == bool(contended_op_ratio)
     pending = [job for work in controller.client_workers.values() for job in work.values()]
     directories = all_dirs(controller.dir_tree.root)

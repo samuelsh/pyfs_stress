@@ -13,7 +13,8 @@
         "rename": 5,
         "rename_exist": 2,
         "rename_dir": 1,
-        "write": 44,
+        "rmdir": 1,
+        "write": 43,
         "truncate": 5
   }
 }

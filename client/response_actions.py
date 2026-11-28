@@ -131,6 +131,7 @@ def response_action(action, mount_point, incoming_data, **kwargs):
         "rename": rename,
         "rename_exist": rename_exist,
         "rename_dir": rename_dir,
+        "rmdir": rmdir,
         "truncate": truncate
     }[action](mount_point, incoming_data, **kwargs)
 
@@ -271,6 +272,11 @@ def rename_dir(mount_point, incoming_data, **kwargs):
     target = incoming_data['target']
     os.rename(mount_point + target,
               '/'.join([kwargs['dst_mount_point'] + os.path.dirname(target), incoming_data['new_name']]))
+    return {}
+
+
+def rmdir(mount_point, incoming_data, **kwargs):
+    os.rmdir(mount_point + incoming_data['target'])
     return {}
 
 
