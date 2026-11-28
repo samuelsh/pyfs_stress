@@ -66,6 +66,15 @@ class DynamoException(EnvironmentError):
     pass
 
 
+def acquire_lock(flock, fd, lock_type, length, offset):
+    try:
+        flock.lockf(fd, lock_type, length, offset, 0)
+    except OSError as os_error:
+        if os_error.errno in (errno.EAGAIN, errno.EACCES):
+            raise DynamoException(error_codes.LOCK_CONTENTION, "Byte range is locked by another process")
+        raise
+
+
 class DataPatterns:
     def __init__(self):
         self.data_patterns_dict = {}
@@ -154,11 +163,11 @@ def read(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
     flock = kwargs['flock']
     offset = incoming_data['offset']
-    chunk_size = incoming_data['repeats']
+    chunk_size = incoming_data['chunk_size']
     f_path = ''.join([mount_point, incoming_data['target']])
     with open(f_path, 'rb') as f:
         f.seek(offset)
-        flock.lockf(f.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB, chunk_size, offset, 0)
+        acquire_lock(flock, f.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB, chunk_size, offset)
         buf = f.read(chunk_size)
         flock.lockf(f.fileno(), fcntl.LOCK_UN, chunk_size, offset)
         outgoing_data['hash'] = xxhash.xxh64(buf).intdigest()
@@ -183,17 +192,18 @@ def write(mount_point, incoming_data, **kwargs):
     pattern_index = int(random.random() * len(DATA_PATTERNS_LIST))
     data_pattern = DATA_PATTERNS_LIST[pattern_index]
     pattern_to_write = data_pattern['pattern'] * data_pattern['repeats']
+    chunk_size = len(pattern_to_write)
     data_hash = data_pattern['checksum']
     file_path = ''.join([mount_point, incoming_data['target']])
     if not os.path.exists(file_path):
         io_mode = 'w+b'
     with open(file_path, io_mode) as f:
-        flock.lockf(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, data_pattern['repeats'], offset, 0)
+        acquire_lock(flock, f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, chunk_size, offset)
         f.seek(offset)
         f.write(pattern_to_write)
         # f.flush()
         # os.fsync(f.fileno())
-        flock.lockf(f.fileno(), fcntl.LOCK_UN, data_pattern['repeats'], offset)
+        flock.lockf(f.fileno(), fcntl.LOCK_UN, chunk_size, offset)
         #  Checking if original data pattern and pattern on disk are the same
         # f.seek(offset)
         # buf = f.read(len(pattern_to_write))
@@ -203,7 +213,7 @@ def write(mount_point, incoming_data, **kwargs):
         #     outgoing_data['bad_hash'] = read_hash
         # fcntl.lockf(f.fileno(), fcntl.LOCK_UN, data_pattern['repeats'], offset)
     outgoing_data['data_pattern'] = data_pattern['pattern'].decode()
-    outgoing_data['chunk_size'] = data_pattern['repeats']
+    outgoing_data['chunk_size'] = chunk_size
     outgoing_data['hash'] = data_hash
     outgoing_data['offset'] = offset
     outgoing_data['uuid'] = incoming_data['uuid']
@@ -287,7 +297,7 @@ def read_direct(mount_point, incoming_data, **kwargs):
         fd = os.open(f_path, os.O_RDONLY | os.O_DIRECT)
         mmap_buf = mmap.mmap(fd, 0, prot=mmap.PROT_READ)
         offset = incoming_data['offset']
-        chunk_size = incoming_data['repeats']
+        chunk_size = incoming_data['chunk_size']
         mmap_buf.seek(offset)
         flock.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, chunk_size, offset)
         buf = mmap_buf.read(chunk_size)

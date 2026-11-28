@@ -69,6 +69,9 @@ pip install -r requirements.txt
 # Copy and edit the config template
 cp server/config.json.example server/config.json
 # Edit server/config.json with your credentials and workload
+# For SMB mounts only:
+cp client/smb_params.json.example client/smb_params.json
+# Both files are gitignored -- never commit them
 
 # Run the controller
 ./fileops_server.py my-file-server \
@@ -86,7 +89,8 @@ usage: fileops_server.py [-h] [-c CLIENTS [CLIENTS ...]] [-e EXPORT]
                          [--tenants]
                          [-m {nfs3,nfs4,nfs4.1,smb1,smb2,smb3}]
                          [-l {native,application,off}]
-                         [--seed SEED] [--strict]
+                         [--seed SEED] [--strict] [--duration SECONDS]
+                         [--mount_options OPTIONS]
                          cluster
 
 positional arguments:
@@ -103,7 +107,25 @@ optional arguments:
   -l, --locking         Locking type (default: native)
   --seed                Random seed for reproducibility
   --strict              Fail fast on first unexpected filesystem error
+  --duration            Stop the run after this many seconds
+  --mount_options       Extra NFS mount options for clients (default: lookupcache=none)
 ```
+
+Verification assumes every mount sees the same namespace. With the NFS lookup cache enabled, a
+mount can resolve a name to a renamed or deleted file for up to `acdirmax` seconds and report false
+corruption or false `ENOENT`, so keep `lookupcache=none` unless that is what you are testing.
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Run finished with no critical errors |
+| `1` | Critical errors detected (data corruption, unexpected `ENOENT`, unexpected error codes) |
+| `2` | Controller crashed or exited abnormally |
+| `130` | Interrupted with Ctrl+C |
+
+A critical error is logged to `logs/controller_error.log`. Without `--strict` the run continues and
+exits with `1` at the end; with `--strict` it stops at the first critical error.
 
 ## Configuration
 
@@ -120,7 +142,7 @@ Default values match the original QA lab setup; override them for your environme
 | `DYNAMO_PATH` | `~/pyfs_stress_client` | Remote deployment path |
 | `DYNAMO_BIN_PATH` | `~/pyfs_stress_client/client/dynamo_starter.py` | Remote client binary |
 | `CLIENT_MOUNT_POINT` | `/mnt/test_workdir` | Client mount point |
-| `REDIS_SERVER` | `10.27.50.31` | Redis host for app locking |
+| `REDIS_SERVER` | `localhost` | Redis host for app locking (not yet forwarded to clients, see `docs/MILESTONES.md` M3) |
 | `REDIS_PORT` | `6379` | Redis port |
 | `SSH_PATH` | `ssh` | SSH binary path |
 

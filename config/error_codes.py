@@ -13,3 +13,4 @@ TIDERR = 0x105  # TID mismatch
 ENOTONDISK = 0x106   # Not on disk when expected
 DIR_NOTONDISK_OK = 0x107
 FILE_NOTONDISK_OK = 0x108
+LOCK_CONTENTION = 0x109  # Non-blocking byte-range lock is held by another process

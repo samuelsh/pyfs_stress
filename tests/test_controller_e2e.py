@@ -1,0 +1,195 @@
+"""
+End-to-end controller tests over real ZMQ sockets with in-process fake clients running real client operations.
+"""
+import json
+import logging
+import os
+import queue
+import socket
+import sys
+import threading
+import time
+
+import pytest
+import zmq
+
+ROOT = os.path.join(os.path.dirname(__file__), '..')
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, 'client'))
+
+import dynamo  # noqa: E402
+import fileops_server  # noqa: E402
+import response_actions as client_actions  # noqa: E402
+from locking import FLock  # noqa: E402
+from server.async_controller import AsyncControllerServer, Controller  # noqa: E402
+from tree.dirtree import DirTree  # noqa: E402
+
+WORKLOAD = {
+    "io_types": {"sequential": 100},
+    "file_ops": {"mkdir": 5, "list": 5, "delete": 5, "touch": 20, "stat": 5, "read": 20, "rename": 5,
+                 "rename_exist": 5, "write": 25, "truncate": 5},
+}
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def wait_for(predicate, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class FakeClient(threading.Thread):
+    def __init__(self, port, mount_point, stop, name, tamper=None):
+        super().__init__(daemon=True, name=name)
+        self.port = port
+        self.stop = stop
+        self.tamper = tamper
+        self.worker = object.__new__(dynamo.Dynamo)
+        self.worker.logger = logging.getLogger(name)
+        self.worker.mount_points = [mount_point]
+        self.worker.flock = FLock(None, 'native')
+
+    def run(self):
+        context = zmq.Context()
+        sock = context.socket(zmq.DEALER)
+        sock.setsockopt(zmq.LINGER, 0)
+        sock.identity = self.name.encode()
+        sock.connect(f"tcp://127.0.0.1:{self.port}")
+        sock.send_json({'message': 'connect'})
+        poller = zmq.Poller()
+        poller.register(sock, zmq.POLLIN)
+        while not self.stop.is_set():
+            if not poller.poll(50):
+                continue
+            job_id, work = sock.recv_json()
+            msg = self.worker._do_work(work)
+            if self.tamper:
+                self.tamper(work, msg)
+            sock.send_json({'message': 'job_done', 'result': msg, 'job_id': job_id})
+        sock.close()
+        context.term()
+
+
+@pytest.fixture
+def run_dir(tmp_path, monkeypatch):
+    (tmp_path / 'logs').mkdir()
+    (tmp_path / 'workloads').mkdir()
+    (tmp_path / 'workloads' / 'e2e.json').write_text(json.dumps(WORKLOAD))
+    (tmp_path / 'mnt').mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(client_actions, 'OFFSETS_LIST', [0, 100, 4096])
+    monkeypatch.setattr(client_actions, 'PADDING', [0])
+    monkeypatch.setattr(client_actions, 'DATA_PATTERNS_LIST', client_actions.DATA_PATTERNS_LIST[:3])
+    yield tmp_path
+    for name in ('logger.server_logger', '__Collector__'):
+        for handler in logging.getLogger(name).handlers[:]:
+            logging.getLogger(name).removeHandler(handler)
+            handler.close()
+
+
+def start_controller(run_dir, n_clients, strict, tamper=None):
+    port = free_port()
+    stop_event = threading.Event()
+    ready = threading.Event()
+    ready.set()
+    controller = Controller(stop_event, DirTree(), {'workload': 'e2e', '_strict': strict}, ready, port=port)
+    controller.max_jobs_per_worker = 4
+    clients_stop = threading.Event()
+    clients = [FakeClient(port, str(run_dir / 'mnt'), clients_stop, f"fake{i}", tamper) for i in range(n_clients)]
+    for c in clients:
+        c.start()
+    run_thread = threading.Thread(target=controller.run, daemon=True)
+    run_thread.start()
+    return controller, stop_event, run_thread, clients_stop
+
+
+def test_server_thread_forwards_every_message_and_stops():
+    port = free_port()
+    stop_event = threading.Event()
+    incoming, outgoing = queue.Queue(), queue.Queue()
+    server = AsyncControllerServer(logging.getLogger('test'), stop_event, incoming, outgoing, port=port)
+    server.start()
+    context = zmq.Context()
+    client = context.socket(zmq.DEALER)
+    client.setsockopt(zmq.LINGER, 0)
+    client.identity = b'c1'
+    client.connect(f"tcp://127.0.0.1:{port}")
+    n = 2000
+    for i in range(n):
+        client.send_json({'message': 'job_done', 'job_id': i})
+    assert wait_for(lambda: incoming.qsize() == n, timeout=10), f"received {incoming.qsize()} of {n}"
+    assert incoming.get() == (b'c1', {'message': 'job_done', 'job_id': 0})
+
+    outgoing.put((b'c1', 'job-1', {'action': 'stat'}))
+    assert client.poll(5000)
+    assert client.recv_json() == ['job-1', {'action': 'stat'}]
+
+    stop_event.set()
+    server.join(timeout=2)
+    assert not server.is_alive()
+    client.close()
+    context.term()
+
+
+def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir):
+    controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=4, strict=False)
+    try:
+        assert wait_for(lambda: controller.test_stats['success']['read'] > 50, timeout=30)
+    finally:
+        stop_event.set()
+        run_thread.join(timeout=10)
+        clients_stop.set()
+    assert not run_thread.is_alive()
+    assert not controller._server_thread.is_alive()
+    assert controller.test_stats['total'] > 200
+    assert controller.critical_errors == 0
+
+
+def test_strict_mode_stops_run_on_detected_corruption(run_dir):
+    def flip_read_hash(work, msg):
+        if work['action'] == 'read' and msg['result'] == 'success':
+            msg['data']['hash'] ^= 1
+
+    controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=2, strict=True,
+                                                                        tamper=flip_read_hash)
+    try:
+        run_thread.join(timeout=30)
+    finally:
+        stop_event.set()
+        clients_stop.set()
+    assert not run_thread.is_alive()
+    assert controller.critical_errors >= 1
+
+
+@pytest.mark.parametrize("critical_errors, expected", [(0, 0), (3, 1)])
+def test_run_controller_exit_code(monkeypatch, critical_errors, expected):
+    class FakeController:
+        def __init__(self, *args):
+            self.critical_errors = critical_errors
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(fileops_server, 'Controller', FakeController)
+    with pytest.raises(SystemExit) as exit_info:
+        fileops_server.run_controller(None, None, {}, None)
+    assert exit_info.value.code == expected
+
+
+def test_run_controller_crash_exit_code(monkeypatch):
+    class CrashingController:
+        def __init__(self, *args):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(fileops_server, 'Controller', CrashingController)
+    with pytest.raises(SystemExit) as exit_info:
+        fileops_server.run_controller(None, None, {}, None)
+    assert exit_info.value.code == fileops_server.EXIT_CRASH

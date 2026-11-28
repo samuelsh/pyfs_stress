@@ -1,4 +1,3 @@
-import datetime
 import threading
 import xxhash
 import random
@@ -8,6 +7,12 @@ import uuid
 import treelib
 
 from utils.shell_utils import StringUtils
+
+EMPTY_HASH = xxhash.xxh64(b'').intdigest()
+
+
+def name_hash(name):
+    return xxhash.xxh64(name.encode()).hexdigest()
 
 
 class TreeNode:
@@ -60,7 +65,7 @@ class DirTree(object):
         with self._lock:
             directory = Directory(self.file_names)
             name = directory.name
-            nid = xxhash.xxh64(name).hexdigest()
+            nid = name_hash(name)
             self._nids[nid] = name
             new_node = self._dir_tree.create_node(name, nid, parent=self._tree_base.identifier, data=directory)
             self._last_node = new_node
@@ -90,11 +95,11 @@ class DirTree(object):
 
     def get_dir_by_name(self, name):
         with self._lock:
-            return self._dir_tree.get_node(xxhash.xxh64(name).hexdigest())
+            return self._dir_tree.get_node(name_hash(name))
 
     def remove_dir_by_name(self, name):
         with self._lock:
-            return self._dir_tree.remove_node(xxhash.xxh64(name).hexdigest())
+            return self._dir_tree.remove_node(name_hash(name))
 
     def remove_nid(self, nid):
         with self._lock:
@@ -107,6 +112,14 @@ class DirTree(object):
     def remove_synced_node(self, nid):
         with self._lock:
             del self.synced_nodes[nid]
+
+    def retire_dir(self, name):
+        """Stop tracking a directory (it stays on disk). Missing entries are ignored."""
+        with self._lock:
+            nid = name_hash(name)
+            self._dir_tree.remove_node(nid)
+            self.synced_nodes.pop(nid, None)
+            self._nids.pop(nid, None)
 
     def get_last_node_data(self):
         with self._lock:
@@ -173,7 +186,7 @@ def build_recursive_tree(tree, base, depth, width):
         depth -= 1
         for _ in range(width):
             directory = Directory(None)
-            tree.create_node("{0}".format(directory.name), "{0}".format(xxhash.xxh64(directory.name)),
+            tree.create_node("{0}".format(directory.name), name_hash(directory.name),
                              parent=base.identifier, data=directory)
         dirs_nodes = tree.children(base.identifier)
         for dir_node in dirs_nodes:
@@ -202,13 +215,13 @@ class Directory(object):
     def touch(self):
         with self._lock:
             new_file = File(self.file_names_generator)
-            self.files_dict[xxhash.xxh64(new_file.name).hexdigest()] = new_file
+            self.files_dict[name_hash(new_file.name)] = new_file
             return new_file.name
 
     def get_file_by_name(self, name):
         with self._lock:
             try:
-                return self.files_dict[xxhash.xxh64(name).hexdigest()]
+                return self.files_dict[name_hash(name)]
             except KeyError:
                 return None
 
@@ -228,13 +241,16 @@ class Directory(object):
 
     def delete_file_by_name(self, name):
         with self._lock:
-            del self.files_dict[xxhash.xxh64(name).hexdigest()]
+            del self.files_dict[name_hash(name)]
 
     def rename_file(self, source_name, dest_name):
+        """Track source_name as moved to dest_name. The new File keeps the source's data state."""
         with self._lock:
+            source = self.files_dict[name_hash(source_name)]
             new_file = File(name=dest_name)
-            self.files_dict[xxhash.xxh64(new_file.name).hexdigest()] = new_file
-            self.files_dict[xxhash.xxh64(source_name).hexdigest()].ondisk = False
+            new_file.copy_data_state(source)
+            self.files_dict[name_hash(new_file.name)] = new_file
+            source.ondisk = False
             return new_file
 
     def delete_random_file(self):
@@ -251,17 +267,27 @@ class File(object):
     def __init__(self, file_name_generator=None, name=None):
         # self._name = StringUtils.get_random_string_nospec(64)
         self._name = next(file_name_generator) if file_name_generator else name
+        # Last completed write: the byte range [data_pattern_offset, data_pattern_offset + data_pattern_len)
+        # is expected to hash to data_pattern_hash
         self.data_pattern = 0
         self.data_pattern_len = 0
-        self.data_pattern_hash = 'ef46db3751d8e999'  # zero xxhash hash
+        self.data_pattern_hash = EMPTY_HASH
         self.data_pattern_offset = 0
         self.uuid = uuid.uuid4().hex[-5:]  # Unique session ID, will be modified on each file modify action
         self.tid = 0  # incremental transaction id for each file
         self.last_actions = []
         self.creation_time = None
-        self.modify_time = datetime.datetime.now()
+        self.modify_time = None
         self.ondisk = False
         self.size = 0
+        # Verification bookkeeping. Updated by the controller when a request is dispatched and when its
+        # response arrives, so checks never depend on client clocks.
+        self.write_gen = 0  # bumped on every dispatched data mutation (write, truncate, rename_exist onto it)
+        self.pending_writes = 0  # dispatched data mutations still waiting for a response
+        self.write_overlap = False  # a mutation overlapped another one or failed since the file was last quiet
+        self.verifiable = True  # the last-write range/hash reliably describe the data on disk
+        self.ns_gen = 0  # bumped on every dispatched delete/rename of this name
+        self.removed = False  # a delete/rename of this name has been dispatched
 
     @property
     def name(self):
@@ -270,3 +296,29 @@ class File(object):
     @name.setter
     def name(self, new_name):
         self._name = new_name
+
+    def begin_write(self):
+        if self.pending_writes:
+            self.write_overlap = True
+        self.pending_writes += 1
+        self.write_gen += 1
+        self.verifiable = False
+
+    def end_write(self, ok):
+        self.pending_writes = max(0, self.pending_writes - 1)
+        if not ok:
+            self.write_overlap = True
+        if self.pending_writes == 0:
+            self.verifiable = not self.write_overlap
+            self.write_overlap = False
+
+    def begin_remove(self):
+        self.ns_gen += 1
+        self.removed = True
+
+    def copy_data_state(self, other):
+        self.data_pattern = other.data_pattern
+        self.data_pattern_len = other.data_pattern_len
+        self.data_pattern_hash = other.data_pattern_hash
+        self.data_pattern_offset = other.data_pattern_offset
+        self.size = other.size

@@ -1,327 +1,217 @@
-import os
+"""
+Response action methods which will be called on arrived client message.
 
+Every handler receives the client message and the original request data that was dispatched for it. Handlers return
+True when they detect a critical (unexpected) error -- used by strict mode and the end-of-run summary.
+"""
 import datetime
-import xxhash
-
 import errno
 import uuid
 
-from treelib.tree import NodeIDAbsentError
-
 from config import error_codes, MAX_FILES_PER_DIR
+from tree.dirtree import EMPTY_HASH, name_hash
 
 __author__ = "samuels"
+
+TIMESTAMP_FORMAT = '%Y/%m/%d %H:%M:%S.%f'
+
+
+def split_target(target):
+    """'<dir>', '/<dir>' or '/<dir>/<file>' -> (dir, file or None)"""
+    parts = target.strip('/').split('/')
+    return parts[0], (parts[1] if len(parts) > 1 else None)
+
+
+def _message_time(incoming_message):
+    return datetime.datetime.strptime(incoming_message['timestamp'], TIMESTAMP_FORMAT)
+
+
+def _lookup(dir_tree, target):
+    """Returns (dir_node, file); either is None when it is no longer tracked."""
+    dir_name, file_name = split_target(target)
+    node = dir_tree.get_dir_by_name(dir_name)
+    if node is None or file_name is None:
+        return node, None
+    return node, node.data.get_file_by_name(file_name)
 
 
 def generic_error_handler(logger, incoming_message):
     """Log an unexpected error. Returns True to signal a critical failure."""
-    rdir_name = incoming_message['target'].split('/')[3]
-    try:
-        rfile_name = incoming_message['target'].split('/')[4]
-    except IndexError:
-        logger.error(
-            f"Operation {incoming_message['action']} FAILED UNEXPECTEDLY "
-            f"on Directory {rdir_name} due to {incoming_message['error_message']}")
-    else:
-        logger.error(
-            f"Operation {incoming_message['action']} FAILED UNEXPECTEDLY "
-            f"on File {rdir_name}/{rfile_name} due to {incoming_message['error_message']}")
+    logger.error(
+        f"Operation {incoming_message['action']} FAILED UNEXPECTEDLY on {incoming_message['target']} "
+        f"(mount {incoming_message.get('mount_point')}) due to {incoming_message['error_message']} "
+        f"[error_code={incoming_message['error_code']}]")
     return True
 
 
-"""
-Response action methods which will be called on arrived client message
-"""
-
-
-def response_action(logger, incoming_message, dir_tree):
-    """Process a client response message. Returns True if a critical
-    (unexpected) error was detected -- used by strict mode to stop the test.
-    """
+def response_action(logger, incoming_message, dir_tree, request):
+    """Process a client response message. Returns True if a critical (unexpected) error was detected."""
     if incoming_message['result'] == 'success':
-        success_response_actions(incoming_message['action'])(logger, incoming_message, dir_tree)
+        return bool(SUCCESS_HANDLERS[incoming_message['action']](logger, incoming_message, dir_tree, request))
+    return bool(handle_failure(logger, incoming_message, dir_tree, request))
+
+
+def mkdir_success(logger, incoming_message, dir_tree, request):
+    syncdir = dir_tree.get_dir_by_name(request['target'])
+    if syncdir is None:
+        logger.debug(f"Directory {request['target']} is no longer tracked, dropping mkdir result")
         return False
-    else:
-        return failed_response_actions(incoming_message['action'])(logger, incoming_message, dir_tree)
-
-
-def success_response_actions(action):
-    """
-
-    Args:
-        action: str
-
-    Returns: callback
-
-    """
-    return {
-        'mkdir': mkdir_success,
-        'touch': touch_success,
-        'list': list_success,
-        'stat': stat_success,
-        'read': read_success,
-        'write': write_success,
-        'delete': delete_success,
-        'rename': rename_success,
-        'rename_exist': rename_exist_success,
-        'truncate': truncate_success
-    }[action]
-
-
-def mkdir_success(logger, incoming_message, dir_tree):
-    syncdir = dir_tree.get_dir_by_name(incoming_message['target'])
     syncdir.data.size = int(incoming_message['data']['dirsize'])
     syncdir.data.ondisk = True
-    syncdir.creation_time = datetime.datetime.strptime(incoming_message['timestamp'],
-                                                       '%Y/%m/%d %H:%M:%S.%f')
-    dir_hash = xxhash.xxh64(syncdir.data.name).hexdigest()
+    syncdir.data.creation_time = _message_time(incoming_message)
+    dir_hash = name_hash(syncdir.data.name)
     dir_tree.add_synced_node(dir_hash, syncdir.data.name)
-    logger.debug(
-        f"Directory {syncdir.data.name} was created at: {syncdir.creation_time}")
-    logger.debug(
-        f"Directory {syncdir.data.name} is synced. Size is {int(incoming_message['data']['dirsize'])} bytes")
+    logger.debug(f"Directory {syncdir.data.name} was created at: {syncdir.data.creation_time}")
+    return False
 
 
-def touch_success(logger, incoming_message, dir_tree):
-    logger.debug(f"Successful touch arrived {incoming_message['target']}")
-    path = incoming_message['target'].split('/')[1:]  # folder:file
-    syncdir = dir_tree.get_dir_by_name(path[0])
-    dir_index = xxhash.xxh64(path[0]).hexdigest()
-    if not syncdir:
-        logger.debug(
-            f"Directory {path[0]} already removed from active dirs list, dropping touch {path[1]}")
-        return
-    # There might be a raise when successful mkdir message will arrive after successful touch message
-    # So we won't check here if dir is already synced
-
-    f = syncdir.data.get_file_by_name(path[1])
-    #  Now, when we got reply from client that file was created,
-    #  we can mark it as synced
+def touch_success(logger, incoming_message, dir_tree, request):
+    logger.debug(f"Successful touch arrived {request['target']}")
+    dir_name, file_name = split_target(request['target'])
+    syncdir, f = _lookup(dir_tree, request['target'])
+    if syncdir is None:
+        logger.debug(f"Directory {dir_name} already removed from active dirs list, dropping touch {file_name}")
+        return False
+    if f is None:
+        logger.warning(f"Touched file {dir_name}/{file_name} is not tracked, ignoring")
+        return False
     syncdir.data.size += 1
     f.ondisk = True
-    f.creation_time = datetime.datetime.strptime(incoming_message['timestamp'],
-                                                 '%Y/%m/%d %H:%M:%S.%f')
+    f.creation_time = _message_time(incoming_message)
     f.uuid = uuid.uuid4().hex[-5:]  # Unique session ID, will be modified on each file modify action
-    logger.debug(
-        f"File {path[0]}/{path[1]} was created at: {f.creation_time}")
-    logger.debug(
-        f"File {path[0]}/{path[1]} is synced. Directory size updated to {syncdir.data.size} bytes")
+    logger.debug(f"File {dir_name}/{file_name} is synced. Directory holds {syncdir.data.size} files")
     if syncdir.data.size > MAX_FILES_PER_DIR:
-        try:
-            logger.debug(f"Directory {path[0]} going to be removed from dir tree")
-            dir_tree.remove_dir_by_name(path[0])
-            dir_tree.remove_synced_node(dir_index)
-            dir_tree.remove_nid(dir_index)
-            logger.debug(
-                f"Directory {path[0]} is reached its size limit and removed from active dirs list")
-        except (NodeIDAbsentError, KeyError):
-            logger.debug(
-                f"Directory {path[0]} already removed from active dirs list, skipping....")
+        dir_tree.retire_dir(dir_name)
+        logger.debug(f"Directory {dir_name} reached its size limit and was removed from active dirs list")
+    return False
 
 
-def list_success(logger, incoming_message, dir_tree):
-    pass
+def list_success(logger, incoming_message, dir_tree, request):
+    return False
 
 
-def stat_success(logger, incoming_message, dir_tree):
-    pass
+def stat_success(logger, incoming_message, dir_tree, request):
+    return False
 
 
-def truncate_success(logger, incoming_message, dir_tree):
-    path = incoming_message['target'].split('/')[1:]  # folder:file
-    writedir = dir_tree.get_dir_by_name(path[0])
-    if not writedir:
-        logger.debug(
-            f"Directory {path[0]} already removed from active dirs list, skipping....")
-    else:
-        logger.debug(f"Directory exists {writedir.data.name}, going to truncate file {path[1]}")
-        if writedir.data.ondisk:
-            wfile = writedir.data.get_file_by_name(path[1])
-            if wfile and wfile.ondisk:
-                logger.debug(f"File {path[0]}/{path[1]} is found, truncating")
-                wfile.modify_time = datetime.datetime.strptime(incoming_message['timestamp'],
-                                                               '%Y/%m/%d %H:%M:%S.%f')
-                wfile.size = incoming_message['data']['size']
-                # recalculating the offset after truncate:
-                if wfile.data_pattern_offset + wfile.data_pattern_len >= wfile.size:
-                    wfile.data_pattern_offset = wfile.size
-                    wfile.data_pattern_hash = 'ef46db3751d8e999'
-                    wfile.data_pattern_len = 0
-                logger.debug(f"Truncating file {path[0]}/{path[1]} to {wfile.size} bytes")
-            else:
-                logger.debug(f"File {path[0]}/{path[1]} is not on disk, nothing to update")
-        else:
-            logger.debug(f"Directory {writedir.data.name} is not on disk, nothing to update")
+def read_success(logger, incoming_message, dir_tree, request):
+    _, rfile = _lookup(dir_tree, request['target'])
+    if rfile is None:
+        return False
+    if not request.get('verify_data') or rfile.write_gen != request['wgen']:
+        logger.debug(f"Read of {request['target']} overlapped a data mutation, not verifying")
+        return False
+    if incoming_message['data']['hash'] != request['hash']:
+        logger.error(
+            f"Hash mismatch on Read! File {request['target']} "
+            f"expected hash: {request['hash']} "
+            f"incoming hash: {incoming_message['data']['hash']} "
+            f"offset: {request['offset']} "
+            f"chunk size: {request['chunk_size']} "
+            f"mount: {incoming_message.get('mount_point')}")
+        return True
+    return False
 
 
-def read_success(logger, incoming_message, dir_tree):
-    path = incoming_message['target'].split('/')[1:]  # folder:file
-    readdir = dir_tree.get_dir_by_name(path[0])
-    if not readdir:
-        logger.debug(
-            f"Directory {path[0]} already removed from active dirs list, skipping....")
-    else:
-        logger.debug(f"Directory exists {readdir.data.name}, going to check file {path[1]} integrity")
-        if readdir.data.ondisk:
-            rfile = readdir.data.get_file_by_name(path[1])
-            if rfile and rfile.ondisk:
-                read_time = datetime.datetime.strptime(incoming_message['timestamp'], '%Y/%m/%d %H:%M:%S.%f')
-                if rfile.data_pattern_hash != incoming_message['data']['hash'] and read_time < rfile.modify_time:
-                    logger.error(
-                        f"Hash mismatch on Read! File {rfile.name} - "
-                        f"stored hash: {rfile.data_pattern_hash} "
-                        f"incoming hash: {incoming_message['data']['hash']} "
-                        f"offset: {incoming_message['data']['offset']} "
-                        f"chunk size: {incoming_message['data']['chunk_size']} ")
-            else:
-                logger.debug(f"File {path[0]}/{path[1]} is not on disk, nothing to update")
-        else:
-            logger.debug(f"Directory {readdir.data.name} is not on disk, nothing to update")
+def write_success(logger, incoming_message, dir_tree, request):
+    _, wfile = _lookup(dir_tree, request['target'])
+    if wfile is None:
+        logger.debug(f"File {request['target']} is no longer tracked, skipping write result")
+        return False
+    data = incoming_message['data']
+    write_time = _message_time(incoming_message)
+    # Write creates the file when it does not exist yet, e.g. when it arrives before touch
+    wfile.ondisk = True
+    if wfile.creation_time is None:
+        wfile.creation_time = write_time
+    wfile.modify_time = write_time
+    wfile.data_pattern = data['data_pattern']
+    wfile.data_pattern_len = data['chunk_size']
+    wfile.data_pattern_hash = data['hash']
+    wfile.data_pattern_offset = data['offset']
+    wfile.size = max(wfile.size, wfile.data_pattern_offset + wfile.data_pattern_len)
+    wfile.end_write(True)
+    logger.debug(f"Write to file {request['target']} at {wfile.data_pattern_offset}")
+    return False
 
 
-def write_success(logger, incoming_message, dir_tree):
-    path = incoming_message['target'].split('/')[1:]  # folder:file
-    writedir = dir_tree.get_dir_by_name(path[0])
-    if not writedir:
-        logger.debug(
-            f"Directory {path[0]} already removed from active dirs list, skipping....")
-    else:
-        logger.debug(f"Directory exists {writedir.data.name}, going to update file {path[1]}")
-        if writedir.data.ondisk:
-            wfile = writedir.data.get_file_by_name(path[1])
-            if wfile and wfile.ondisk:
-                logger.debug(f"File {path[0]}/{path[1]} is found, writing")
-                wfile.ondisk = True
-                wfile.modify_time = datetime.datetime.strptime(incoming_message['timestamp'],
-                                                               '%Y/%m/%d %H:%M:%S.%f')
-                wfile.data_pattern = incoming_message['data']['data_pattern']
-                wfile.data_pattern_len = incoming_message['data']['chunk_size']
-                wfile.data_pattern_hash = incoming_message['data']['hash']
-                wfile.data_pattern_offset = incoming_message['data']['offset']
-                # recalculating file size
-                if wfile.size < wfile.data_pattern_offset + wfile.data_pattern_len:
-                    wfile.size = wfile.data_pattern_offset + wfile.data_pattern_len
-                logger.debug(f"Write to file {path[0]}/{path[1]} at {wfile.data_pattern_offset}")
-            # In case there is raise and write arrived before touch we'll sync the file here
-            elif wfile:
-                logger.debug(f"File {path[0]}/{path[1]} Write OP arrived before touch, syncing...")
-                wfile.ondisk = True
-                wfile.data_pattern = incoming_message['data']['data_pattern']
-                wfile.data_pattern_len = incoming_message['data']['chunk_size']
-                wfile.data_pattern_hash = incoming_message['data']['hash']
-                wfile.data_pattern_offset = incoming_message['data']['offset']
-                wfile.creation_time = datetime.datetime.strptime(incoming_message['timestamp'],
-                                                                 '%Y/%m/%d %H:%M:%S.%f')
-                wfile.modify_time = wfile.creation_time
-                # recalculating file size
-                if wfile.size < wfile.data_pattern_offset + wfile.data_pattern_len:
-                    wfile.size = wfile.data_pattern_offset + wfile.data_pattern_len
-                logger.debug(f"Write to file {path[0]}/{path[1]} at {wfile.data_pattern_offset}")
-            else:
-                logger.debug(f"File {path[0]}/{path[1]} is not on disk, nothing to update")
-        else:
-            logger.debug(f"Directory {writedir.data.name} is not on disk, nothing to update")
+def truncate_success(logger, incoming_message, dir_tree, request):
+    _, wfile = _lookup(dir_tree, request['target'])
+    if wfile is None:
+        return False
+    wfile.modify_time = _message_time(incoming_message)
+    wfile.size = incoming_message['data']['size']
+    if wfile.data_pattern_offset + wfile.data_pattern_len > wfile.size:
+        wfile.data_pattern_offset = wfile.size
+        wfile.data_pattern_len = 0
+        wfile.data_pattern_hash = EMPTY_HASH
+    wfile.end_write(True)
+    logger.debug(f"Truncating file {request['target']} to {wfile.size} bytes")
+    return False
 
 
-def delete_success(logger, incoming_message, dir_tree):
-    path = incoming_message['target'].split('/')[1:]  # folder:file
-    deldir = dir_tree.get_dir_by_name(path[0])
-    if not deldir:
-        logger.debug(
-            f"Directory {path[0]} already removed from active dirs list, skipping....")
-    else:
-        logger.debug(f"Directory exists {deldir.data.name}, going to delete {path[1]}")
-        if deldir.data.ondisk:
-            rfile = deldir.data.get_file_by_name(path[1])
-            if rfile and rfile.ondisk:
-                logger.debug(f"File {path[0]}/{path[1]} is found, removing")
-                rfile.ondisk = False
-                logger.debug(f"File {path[0]}/{path[1]} is removed form disk")
-            else:
-                logger.debug(f"File {path[0]}/{path[1]} is not on disk, nothing to update")
-        else:
-            logger.debug(f"Directory {deldir.data.name} is not on disk, nothing to update")
+def delete_success(logger, incoming_message, dir_tree, request):
+    _, rfile = _lookup(dir_tree, request['target'])
+    if rfile is not None:
+        rfile.ondisk = False
+        logger.debug(f"File {request['target']} is removed from disk")
+    return False
 
 
-def rename_success(logger, incoming_message, dir_tree):
-    path = incoming_message['target'].split('/')[1:]  # folder:file
-    rename_dir = dir_tree.get_dir_by_name(path[0])
-    if not rename_dir:
-        logger.debug(
-            f"Directory {path[0]} already removed from active dirs list, skipping....")
-        return
-
-    logger.debug(f"Directory exists {path[0]}, going to rename {path[1]}")
-    if rename_dir.data.ondisk:
-        rfile = rename_dir.data.get_file_by_name(path[1])
-        if rfile:
-            logger.debug(f"File {path[0]}/{path[1]} is found, renaming")
-            rfile = rename_dir.data.rename_file(rfile.name, incoming_message['data']['rename_dest'])
-            rfile.ondisk = True
-            rfile.creation_time = datetime.datetime.strptime(incoming_message['timestamp'],
-                                                             '%Y/%m/%d %H:%M:%S.%f')
-            logger.debug(f"File {path[0]}/{path[1]} is renamed to {rfile.name}")
-        else:
-            logger.debug(f"File {path[0]}/{path[1]} is not on disk, nothing to update")
-    else:
-        logger.debug(
-            f"Directory {rename_dir.data.name} is not on disk, nothing to update")
+def rename_success(logger, incoming_message, dir_tree, request):
+    rename_dir, rfile = _lookup(dir_tree, request['target'])
+    if rfile is None:
+        logger.debug(f"File {request['target']} is no longer tracked, skipping rename result")
+        return False
+    new_file = rename_dir.data.rename_file(rfile.name, incoming_message['data']['rename_dest'])
+    new_file.ondisk = True
+    new_file.creation_time = _message_time(incoming_message)
+    # Content is unchanged by rename, unless a write to the old name was in flight at dispatch or dispatched since
+    new_file.verifiable = bool(request.get('verify_data')) and rfile.write_gen == request['wgen']
+    logger.debug(f"File {request['target']} is renamed to {new_file.name}")
+    return False
 
 
-def rename_exist_success(logger, incoming_message, dir_tree):
-    src_path = incoming_message['data']['rename_source'].split('/')[1:]  # folder:file
-    dst_path = incoming_message['data']['rename_dest'].split('/')[1:]  # folder:file
-    src_rename_dir = dir_tree.get_dir_by_name(src_path[0])
-    dst_rename_dir = dir_tree.get_dir_by_name(dst_path[0])
-    if not src_rename_dir:
-        logger.debug(
-            f"Source directory {src_path[0]} already removed from active dirs list, skipping....")
-        return
-    logger.debug(
-        f"Directory exists {src_path[0]}, going to delete renamed file {src_path[1]} from directory")
-    #  Firs we delete the source file
-    if src_rename_dir.data.ondisk:
-        file_to_delete = src_rename_dir.data.get_file_by_name(src_path[1])
-        if file_to_delete and file_to_delete.ondisk:
-            logger.debug(f"File {src_path[0]}/{src_path[1]} is found, removing")
-            file_to_delete.ondisk = False
-            logger.debug(f"File {src_path[0]}/{src_path[1]} is removed form disk")
-        else:
-            logger.debug(f"File {src_path[0]}/{src_path[1]} is not on disk, nothing to update")
-    else:
-        logger.debug(
-            f"Directory {src_path[0]} is not on disk, nothing to update")
+def rename_exist_success(logger, incoming_message, dir_tree, request):
+    _, src_file = _lookup(dir_tree, request['rename_source'])
+    _, dst_file = _lookup(dir_tree, request['rename_dest'])
+    src_ok = False
+    if src_file is not None:
+        src_file.ondisk = False
+        src_ok = bool(request.get('verify_data')) and src_file.write_gen == request['wgen']
+    if dst_file is None:
+        logger.debug(f"Destination {request['rename_dest']} is no longer tracked, skipping")
+        return False
+    if src_file is not None:
+        dst_file.copy_data_state(src_file)
+    dst_file.ondisk = True
+    dst_file.modify_time = _message_time(incoming_message)
+    dst_file.end_write(src_ok)
+    logger.debug(f"File {request['rename_source']} is moved over {request['rename_dest']}")
+    return False
 
-    # Actual rename of destination file
-    if not dst_rename_dir:
-        logger.debug(
-            f"Directory {dst_path[0]} already removed from active dirs list, skipping....")
-        return
 
-    logger.debug(f"Directory exists {dst_path[0]}, going to rename {src_path[1]} to {dst_path[1]}")
-    if dst_rename_dir.data.ondisk:
-        file_to_rename = dst_rename_dir.data.get_file_by_name(dst_path[1])
-        if file_to_rename:
-            logger.debug(f"File {dst_path[0]}/{dst_path[1]} is found, renaming")
-            file_to_rename = dst_rename_dir.data.rename_file(file_to_rename.name, dst_path[1])
-            file_to_rename.ondisk = True
-            file_to_rename.creation_time = datetime.datetime.strptime(incoming_message['timestamp'],
-                                                                      '%Y/%m/%d %H:%M:%S.%f')
-            logger.debug(f"File {src_path[0]}/{src_path[1]} is renamed to {dst_path[1]}")
-        else:
-            logger.debug(f"File {dst_path[0]}/{dst_path[1]} is not on disk, nothing to update")
-    else:
-        logger.debug(
-            f"Directory {dst_path[0]} is not on disk, nothing to update")
-
+SUCCESS_HANDLERS = {
+    'mkdir': mkdir_success,
+    'touch': touch_success,
+    'list': list_success,
+    'stat': stat_success,
+    'read': read_success,
+    'write': write_success,
+    'delete': delete_success,
+    'rename': rename_success,
+    'rename_exist': rename_exist_success,
+    'truncate': truncate_success,
+}
 
 BENIGN_ERRORS = {
     'mkdir':        {error_codes.NO_TARGET, errno.EEXIST},
     'touch':        {error_codes.NO_TARGET, errno.EEXIST, error_codes.MAX_DIR_SIZE},
-    'list':         {error_codes.NO_TARGET, errno.EEXIST, errno.ENOENT},
+    'list':         {error_codes.NO_TARGET, errno.EEXIST},
     'stat':         {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE},
-    'read':         {error_codes.NO_TARGET, errno.EEXIST, error_codes.ZERO_SIZE, errno.ESTALE},
-    'write':        {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE, errno.EAGAIN},
+    'read':         {error_codes.NO_TARGET, errno.EEXIST, error_codes.ZERO_SIZE, errno.ESTALE,
+                     error_codes.LOCK_CONTENTION},
+    'write':        {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE, errno.EAGAIN, error_codes.LOCK_CONTENTION},
     'delete':       {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE},
     'rename':       {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE},
     'rename_exist': {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE, error_codes.SAMEFILE},
@@ -329,67 +219,50 @@ BENIGN_ERRORS = {
 }
 
 
-def _verify_enoent_file(logger, incoming_message, dir_tree):
-    """Common ENOENT verification for file-level operations.
-    Checks whether the file was expected on disk and invalidates if so.
-    Returns True if the error was an unexpected verification failure.
-    """
-    rdir_name = incoming_message['target'].split('/')[3]
-    rfile_name = incoming_message['target'].split('/')[4]
-
-    rdir = dir_tree.get_dir_by_name(rdir_name)
-    if not rdir:
-        logger.debug(f"Result verify OK: Directory {rdir_name} is not on disk")
-        return False
-
-    rfile = rdir.data.get_file_by_name(rfile_name)
-    if rfile and rfile.ondisk:
-        error_time = datetime.datetime.strptime(incoming_message['timestamp'], '%Y/%m/%d %H:%M:%S.%f')
-        if error_time > rfile.creation_time:
-            logger.error(
-                f"Result Verify FAILED: Operation {incoming_message['action']} "
-                f"failed on file {rdir_name}/{rfile_name} which is on disk. Invalidating")
-            rfile.ondisk = False
-            return True
+def _settle_failed_mutation(action, dir_tree, request):
+    """A failed data mutation may have partially applied, so the affected file can't be verified until the next
+    clean write."""
+    if action in ('write', 'truncate'):
+        _, f = _lookup(dir_tree, request['target'])
+    elif action == 'rename_exist':
+        _, f = _lookup(dir_tree, request['rename_dest'])
     else:
-        logger.debug(f"Result verify OK: File {rfile_name} is not on disk")
-    return False
+        return
+    if f is not None:
+        f.end_write(False)
 
 
-def _verify_enoent_touch(logger, incoming_message, dir_tree):
-    """ENOENT verification for touch -- checks directory level only since
-    touch creates a new file."""
-    rdir_name = incoming_message['target'].split('/')[3]
-    rfile_name = incoming_message['target'].split('/')[4]
-
-    rdir = dir_tree.get_dir_by_name(rdir_name)
-    if rdir and rdir.data.ondisk:
-        error_time = datetime.datetime.strptime(incoming_message['timestamp'], '%Y/%m/%d %H:%M:%S.%f')
-        if error_time > rdir.creation_time:
-            logger.error(
-                f"Result Verify FAILED: Operation {incoming_message['action']} "
-                f"failed on {rdir_name}/{rfile_name} which is on disk")
+def _check_enoent(logger, incoming_message, dir_tree, request):
+    action = incoming_message['action']
+    node, f = _lookup(dir_tree, request['target'])
+    if node is None:
+        logger.debug(f"Result verify OK: directory of {request['target']} is no longer tracked")
+        return False
+    # Directories are never removed from disk, so ENOENT on a synced directory is always unexpected.
+    # touch creates the file, so its ENOENT is about the directory too.
+    if action in ('list', 'touch'):
+        if request.get('verify_exists'):
+            logger.error(f"Result Verify FAILED: {action} got ENOENT on {request['target']}, "
+                         f"but the directory is on disk")
             return True
-        else:
-            logger.debug(f"Result verify OK: Directory {rdir_name} is not on disk")
+        return False
+    if f is None:
+        return False
+    if request.get('verify_exists') and f.ns_gen == request['ns_gen']:
+        logger.error(f"Result Verify FAILED: {action} got ENOENT on {request['target']}, "
+                     f"which is on disk and was not deleted or renamed. Invalidating")
+        f.ondisk = False
+        return True
+    logger.debug(f"Result verify OK: {request['target']} was not expected on disk")
     return False
 
 
-def failed_response_actions(action):
-    """Returns the unified fail handler for all actions.
-    The handler returns True if a critical (unexpected) error was detected.
-    """
-    def _fail(logger, incoming_message, dir_tree):
-        code = incoming_message['error_code']
-        if code in BENIGN_ERRORS.get(action, set()):
-            return False
-        if code == errno.ENOENT:
-            if action == 'touch':
-                return _verify_enoent_touch(logger, incoming_message, dir_tree)
-            elif action == 'mkdir':
-                return generic_error_handler(logger, incoming_message)
-            else:
-                return _verify_enoent_file(logger, incoming_message, dir_tree)
-        else:
-            return generic_error_handler(logger, incoming_message)
-    return _fail
+def handle_failure(logger, incoming_message, dir_tree, request):
+    action = incoming_message['action']
+    code = incoming_message['error_code']
+    _settle_failed_mutation(action, dir_tree, request)
+    if code in BENIGN_ERRORS.get(action, set()):
+        return False
+    if code == errno.ENOENT and action != 'mkdir':
+        return _check_enoent(logger, incoming_message, dir_tree, request)
+    return generic_error_handler(logger, incoming_message)

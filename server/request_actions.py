@@ -1,5 +1,8 @@
-import os
-
+"""
+Request builders. Besides the fields the client needs, every request records what the controller expected at
+dispatch time ('verify_exists', 'ns_gen', 'verify_data', 'wgen'). Response handlers compare against this snapshot
+instead of timestamps, so verification does not depend on client clocks.
+"""
 from utils import shell_utils
 
 __author__ = "samuels"
@@ -18,6 +21,14 @@ def request_action(action, logger, dir_tree, **kwargs):
         "rename_exist": rename_exist_request,
         "truncate": truncate_request
     }[action](logger, dir_tree, **kwargs)
+
+
+def _expect_file(data, f, removes=False):
+    """Record whether f must exist when the request runs. Call before any other bookkeeping on f."""
+    data['verify_exists'] = f.ondisk and not f.removed
+    if removes:
+        f.begin_remove()
+    data['ns_gen'] = f.ns_gen
 
 
 def mkdir_request(logger, dir_tree, **kwargs):
@@ -46,6 +57,7 @@ def list_request(logger, dir_tree, **kwargs):
         return None
     target = rdir.data.name
     data['target'] = "/".join(['', target])
+    data['verify_exists'] = rdir.data.ondisk
     return data
 
 
@@ -61,6 +73,7 @@ def delete_request(logger, dir_tree, **kwargs):
     target = "/".join(['', rdir.tag, fname])
     uuid = file_to_delete.uuid
     file_to_delete.tid += 1
+    _expect_file(data, file_to_delete, removes=True)
     data['tid'] = file_to_delete.tid
     data['target'] = target
     data['uuid'] = uuid
@@ -75,6 +88,7 @@ def touch_request(logger, dir_tree, **kwargs):
     fname = rdir.data.touch()
     target = "/".join(['', rdir.tag, fname])
     data['target'] = target
+    data['verify_exists'] = rdir.data.ondisk
     return data
 
 
@@ -90,6 +104,7 @@ def stat_request(logger, dir_tree, **kwargs):
     target = "/".join(['', rdir.tag, fname])
     uuid = rfile.uuid
     rfile.tid += 1
+    _expect_file(data, rfile)
     data['tid'] = rfile.tid
     data['target'] = target
     data['uuid'] = uuid
@@ -107,13 +122,16 @@ def read_request(logger, dir_tree, **kwargs):
     fname = rfile.name
     target = "/".join(['', rdir.tag, fname])
     rfile.tid += 1
+    _expect_file(data, rfile)
     data['tid'] = rfile.tid
     data['target'] = target
     data['data_pattern'] = rfile.data_pattern
-    data['repeats'] = rfile.data_pattern_len
+    data['chunk_size'] = rfile.data_pattern_len
     data['hash'] = rfile.data_pattern_hash
     data['offset'] = rfile.data_pattern_offset
     data['uuid'] = rfile.uuid
+    data['verify_data'] = rfile.verifiable
+    data['wgen'] = rfile.write_gen
     return data
 
 
@@ -128,6 +146,8 @@ def write_request(logger, dir_tree, **kwargs):
     fname = wfile.name
     target = "/".join(['', wdir.tag, fname])
     wfile.tid += 1
+    _expect_file(data, wfile)
+    wfile.begin_write()
     data['tid'] = wfile.tid
     data['target'] = target
     data['offset'] = wfile.data_pattern_offset
@@ -149,10 +169,13 @@ def rename_request(logger, dir_tree, **kwargs):
     target = "/".join(['', rdir.tag, fname])
     uuid = file_to_rename.uuid
     file_to_rename.tid += 1
+    _expect_file(data, file_to_rename, removes=True)
     data['tid'] = file_to_rename.tid
     data['target'] = target
     data['uuid'] = uuid
     data['rename_dest'] = shell_utils.StringUtils.get_random_string_nospec(64)
+    data['verify_data'] = file_to_rename.verifiable
+    data['wgen'] = file_to_rename.write_gen
     return data
 
 
@@ -163,7 +186,7 @@ def rename_exist_request(logger, dir_tree, **kwargs):
     if not rdir_src or not rdir_dst:
         return None
     src_file_to_rename = rdir_src.data.get_random_file()
-    dst_file = rdir_src.data.get_random_file()
+    dst_file = rdir_dst.data.get_random_file()
     if not src_file_to_rename or not dst_file:
         return None
     src_fname = src_file_to_rename.name
@@ -172,6 +195,10 @@ def rename_exist_request(logger, dir_tree, **kwargs):
     data['rename_dest'] = "/".join(['', rdir_dst.tag, dst_fname])
     uuid = src_file_to_rename.uuid
     src_file_to_rename.tid += 1
+    _expect_file(data, src_file_to_rename, removes=True)
+    data['verify_data'] = src_file_to_rename.verifiable
+    data['wgen'] = src_file_to_rename.write_gen
+    dst_file.begin_write()
     data['tid'] = src_file_to_rename.tid
     data['target'] = target
     data['uuid'] = uuid
@@ -191,6 +218,8 @@ def truncate_request(logger, dir_tree, **kwargs):
     target = "/".join(['', tdir.tag, fname])
     uuid = file_to_truncate.uuid
     file_to_truncate.tid += 1
+    _expect_file(data, file_to_truncate)
+    file_to_truncate.begin_write()
     data['tid'] = file_to_truncate.tid
     data['target'] = target
     data['uuid'] = uuid

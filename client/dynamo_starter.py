@@ -50,6 +50,7 @@ def get_args():
     parser.add_argument('--end_vip', type=str, help="End VIP address range")
     parser.add_argument('-l', '--locking', type=str, help='Locking Type', choices=['native', 'application', 'off'],
                         default="native")
+    parser.add_argument('--mount_options', type=str, default='', help="Extra comma separated NFS mount options")
     args = parser.parse_args()
     return args
 
@@ -62,11 +63,12 @@ def run():
         os.chdir(os.path.dirname(os.path.abspath(__file__)))
         logger.info("Mounting work path...")
         mounter = Mounter(args.server, args.export, args.mtype, 'VFS_STRESS', logger=logger, nodes=args.nodes,
-                          domains=args.domains, sudo=True, start_vip=args.start_vip, end_vip=args.end_vip)
-        try:
+                          domains=args.domains, sudo=True, start_vip=args.start_vip, end_vip=args.end_vip,
+                          mount_options=args.mount_options)
+        if mounter.vip_range:
             mounter.mount_all_vips()
-        except AttributeError:
-            logger.warn("VIP range is bad or None. Falling back to mounting storage server IP")
+        else:
+            logger.warning("VIP range is bad or None. Falling back to mounting storage server IP")
             mounter.mount()
     except Exception as error_on_init:
         logger.error(str(error_on_init) + " WorkDir: {0}".format(os.getcwd()))

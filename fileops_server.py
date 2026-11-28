@@ -11,6 +11,7 @@ import argparse
 import atexit
 import json
 import os
+import shlex
 import socket
 import sys
 import errno
@@ -25,6 +26,8 @@ from server.async_controller import Controller
 from tree import dirtree
 from utils import ssh_utils
 from utils.shell_utils import ShellUtils
+
+DEFAULT_NFS_MOUNT_OPTIONS = "lookupcache=none"
 
 stop_event = Event()
 logger = ConsoleLogger(__name__).logger
@@ -88,6 +91,13 @@ def get_args():
                         help="Random seed for reproducibility. Logged at startup.")
     parser.add_argument('--strict', action='store_true',
                         help="Fail fast on first unexpected filesystem error")
+    parser.add_argument('--duration', type=int, default=None,
+                        help="Stop the run after this many seconds (default: run until stopped)")
+    parser.add_argument('--mount_options', type=str, default=DEFAULT_NFS_MOUNT_OPTIONS,
+                        help="Extra comma separated NFS mount options for clients (default: %(default)s). "
+                             "Verification assumes all mounts see the same namespace; with the NFS lookup cache "
+                             "enabled a mount can resolve a name to a renamed/deleted file for up to acdirmax "
+                             "seconds and report false corruption")
     args = parser.parse_args()
     return args
 
@@ -171,19 +181,33 @@ def deploy_clients(clients, access):
         _run_remote_logged(client, f'{venv_path}/bin/python3 -c "import zmq; print(zmq.__version__)"')
 
 
-def run_clients(cluster, clients, export, mtype, start_vip, end_vip, locking_type):
+def run_clients(cluster, clients, export, mtype, start_vip, end_vip, locking_type, mount_options=''):
     controller = socket.gethostbyname(socket.gethostname())
     venv_python = config.DYNAMO_PATH + '/.venv/bin/python3'
-    dynamo_cmd_line = "{} {} --controller {} --server {} --export {} --mtype {} --start_vip {} --end_vip {} " \
-                      "--locking {}".format(venv_python, config.DYNAMO_BIN_PATH, controller, cluster, export, mtype,
-                                            start_vip, end_vip, locking_type)
+    dynamo_cmd_line = "{} {} --controller {} --server {} --export {} --mtype {} --locking {}".format(
+        venv_python, config.DYNAMO_BIN_PATH, controller, cluster, export, mtype, locking_type)
+    if start_vip and end_vip:
+        dynamo_cmd_line += " --start_vip {} --end_vip {}".format(start_vip, end_vip)
+    if mount_options:
+        dynamo_cmd_line += " --mount_options {}".format(shlex.quote(mount_options))
     for client in clients:
         ShellUtils.run_shell_remote_command_background(client, dynamo_cmd_line)
     wait_clients_to_start(clients)
 
 
+EXIT_OK = 0
+EXIT_CRITICAL_ERRORS = 1
+EXIT_CRASH = 2
+
+
 def run_controller(event, dir_tree, test_config, clients_ready_event):
-    Controller(event, dir_tree, test_config, clients_ready_event).run()
+    try:
+        controller = Controller(event, dir_tree, test_config, clients_ready_event)
+        controller.run()
+    except Exception:
+        logger.exception("Controller crashed")
+        sys.exit(EXIT_CRASH)
+    sys.exit(EXIT_CRITICAL_ERRORS if controller.critical_errors else EXIT_OK)
 
 
 def run_sub_logger(ip):
@@ -279,7 +303,8 @@ def main():
     time.sleep(10)
     deploy_clients(clients_list, test_config['access']['client'])
     logger.info(f"Done deploying clients: {clients_list}")
-    run_clients(args.cluster, clients_list, args.export, args.mtype, args.start_vip, args.end_vip, args.locking)
+    run_clients(args.cluster, clients_list, args.export, args.mtype, args.start_vip, args.end_vip, args.locking,
+                args.mount_options)
     clients_ready_event.set()
     logger.info("Dynamo started on all clients ....")
     logger.info("Starting controller")
@@ -287,17 +312,30 @@ def main():
                                  args=(stop_event, dir_tree, test_config, clients_ready_event))
     controller_process.start()
     _child_processes.append(controller_process)
-    controller_process.join()
-    logger.info('All done')
+    controller_process.join(timeout=args.duration)
+    if controller_process.is_alive():
+        logger.info(f"Duration of {args.duration}s reached, stopping the run")
+        stop_event.set()
+        controller_process.join()
+    exit_code = controller_process.exitcode
+    if exit_code == EXIT_OK:
+        logger.info('All done: no critical errors')
+    elif exit_code == EXIT_CRITICAL_ERRORS:
+        logger.error('All done: critical errors detected, see controller log for details')
+    else:
+        logger.error(f'Controller exited abnormally (exit code {exit_code})')
+        exit_code = EXIT_CRASH
+    return exit_code
 
 
 # Start program
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except KeyboardInterrupt:
         print('CTRL + C was pressed. Waiting for Controller to stop...')
         stop_event.set()
+        sys.exit(130)
     except Exception as e:
         logger.exception(e)
-        sys.exit(1)
+        sys.exit(EXIT_CRASH)

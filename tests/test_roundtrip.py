@@ -1,0 +1,299 @@
+"""
+Round-trip tests: server request builders -> real client operations on a temp directory -> server response handlers.
+"""
+import logging
+import os
+import random
+import subprocess
+import sys
+import threading
+
+import pytest
+
+ROOT = os.path.join(os.path.dirname(__file__), '..')
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, 'client'))
+
+import dynamo  # noqa: E402
+import response_actions as client_actions  # noqa: E402
+from config import error_codes  # noqa: E402
+from locking import FLock  # noqa: E402
+from server.async_controller import Controller, Job  # noqa: E402
+from server.request_actions import request_action  # noqa: E402
+from server.response_actions import response_action  # noqa: E402
+from tree.dirtree import DirTree  # noqa: E402
+
+logger = logging.getLogger('roundtrip')
+
+
+class Harness:
+    def __init__(self, mount_point):
+        self.mount_point = mount_point
+        self.dir_tree = DirTree()
+        self.client = object.__new__(dynamo.Dynamo)
+        self.client.logger = logging.getLogger('client')
+        self.client.mount_points = [mount_point]
+        self.client.flock = FLock(None, 'native')
+
+    def dispatch(self, action, io_type='sequential'):
+        data = request_action(action, logger, self.dir_tree, io_type=io_type)
+        assert data is not None, f"no {action} request could be built"
+        return {'action': action, 'data': data}
+
+    def execute(self, work):
+        return self.client._do_work(work)
+
+    def complete(self, work, message):
+        return response_action(logger, message, self.dir_tree, work['data'])
+
+    def run(self, action, io_type='sequential'):
+        work = self.dispatch(action, io_type)
+        message = self.execute(work)
+        return work, message, self.complete(work, message)
+
+    def only_dir(self):
+        return next(iter(self.dir_tree.synced_nodes.values()))
+
+    def path_of(self, target):
+        return self.mount_point + target
+
+
+@pytest.fixture(autouse=True)
+def small_client_offsets(monkeypatch):
+    random.seed(1234)
+    monkeypatch.setattr(client_actions, 'OFFSETS_LIST', [0, 100, 4096])
+    monkeypatch.setattr(client_actions, 'PADDING', [0])
+    monkeypatch.setattr(client_actions, 'DATA_PATTERNS_LIST', client_actions.DATA_PATTERNS_LIST[:3])
+
+
+@pytest.fixture
+def h(tmp_path):
+    harness = Harness(str(tmp_path))
+    _, msg, critical = harness.run('mkdir')
+    assert msg['result'] == 'success' and not critical
+    _, msg, critical = harness.run('touch')
+    assert msg['result'] == 'success' and not critical
+    return harness
+
+
+def corrupt(h, work):
+    data = work['data']
+    with open(h.path_of(data['target']), 'r+b') as f:
+        f.seek(data['offset'])
+        f.write(b'X' * max(1, data['chunk_size']))
+
+
+# --- protocol -----------------------------------------------------------------------------------------------------
+
+def test_write_reports_bytes_written(h):
+    work, msg, critical = h.run('write')
+    assert msg['result'] == 'success' and not critical
+    chunk = msg['data']['chunk_size']
+    assert chunk in (4096, 8192, 16384)
+    assert os.path.getsize(h.path_of(work['data']['target'])) >= msg['data']['offset'] + chunk
+
+
+def test_failure_message_uses_relative_target(h):
+    work = h.dispatch('stat')
+    os.remove(h.path_of(work['data']['target']))
+    msg = h.execute(work)
+    assert msg['result'] == 'failed'
+    assert msg['target'] == work['data']['target']
+    assert msg['mount_point'] == h.mount_point
+
+
+# --- data verification -------------------------------------------------------------------------------------------
+
+def test_clean_read_after_write_is_verified(h):
+    h.run('write')
+    work, msg, critical = h.run('read')
+    assert work['data']['verify_data'] is True
+    assert work['data']['chunk_size'] > 0
+    assert msg['result'] == 'success'
+    assert not critical
+
+
+def test_corruption_is_detected(h):
+    h.run('write')
+    work = h.dispatch('read')
+    corrupt(h, work)
+    assert h.complete(work, h.execute(work)) is True
+
+
+def test_read_overlapping_later_write_is_not_verified(h):
+    h.run('write')
+    read_work = h.dispatch('read')
+    h.dispatch('write')  # dispatched after the read, never completed
+    corrupt(h, read_work)
+    assert h.complete(read_work, h.execute(read_work)) is False
+
+
+def test_read_dispatched_during_inflight_write_is_not_verified(h):
+    h.run('write')
+    h.dispatch('write')
+    read_work = h.dispatch('read')
+    assert read_work['data']['verify_data'] is False
+
+
+def test_overlapping_writes_disable_verification_until_next_clean_write(h):
+    h.run('write')
+    w1 = h.dispatch('write')
+    w2 = h.dispatch('write')
+    h.complete(w2, h.execute(w2))
+    h.complete(w1, h.execute(w1))
+    assert h.dispatch('read')['data']['verify_data'] is False
+    h.run('write')
+    assert h.dispatch('read')['data']['verify_data'] is True
+
+
+def test_failed_write_disables_verification(h):
+    h.run('write')
+    work = h.dispatch('write')
+    msg = h.execute(work)
+    msg.update(result='failed', error_code=5, error_message='EIO')
+    assert h.complete(work, msg) is True
+    assert h.dispatch('read')['data']['verify_data'] is False
+
+
+def test_truncate_into_written_range_keeps_reads_consistent(h, monkeypatch):
+    h.run('write')
+    monkeypatch.setattr(client_actions, 'OFFSETS_LIST', [0])
+    _, msg, critical = h.run('truncate')
+    assert msg['result'] == 'success' and not critical
+    work, msg, critical = h.run('read')
+    assert work['data']['verify_data'] is True
+    assert not critical
+
+
+def test_rename_keeps_integrity_tracking(h):
+    h.run('write')
+    _, msg, critical = h.run('rename')
+    assert msg['result'] == 'success' and not critical
+    work = h.dispatch('read')
+    while work['data']['target'].split('/')[2] != msg['data']['rename_dest']:
+        work = h.dispatch('read')
+    assert work['data']['verify_data'] is True
+    assert work['data']['chunk_size'] > 0
+    corrupt(h, work)
+    assert h.complete(work, h.execute(work)) is True
+
+
+def test_rename_racing_inflight_write_is_not_verified(h):
+    h.run('write')
+    write_work = h.dispatch('write')  # in flight while the rename is dispatched
+    rename_work = h.dispatch('rename')
+    rename_msg = h.execute(rename_work)  # rename hits the disk first...
+    h.complete(write_work, h.execute(write_work))  # ...the write recreates the old name, but reports back first
+    assert h.complete(rename_work, rename_msg) is False
+    new_name = rename_msg['data']['rename_dest']
+    new_file = h.dir_tree.get_dir_by_name(h.only_dir()).data.get_file_by_name(new_name)
+    assert new_file.verifiable is False
+
+
+def test_lock_contention_is_reported_and_benign(h):
+    h.run('write')
+    work = h.dispatch('read')
+    holder = subprocess.Popen(
+        [sys.executable, '-c',
+         'import fcntl, sys\n'
+         'f = open(sys.argv[1], "r+b")\n'
+         'fcntl.lockf(f.fileno(), fcntl.LOCK_EX, 0, 0, 0)\n'
+         'print("locked", flush=True)\n'
+         'sys.stdin.read()\n',
+         h.path_of(work['data']['target'])],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == 'locked'
+        msg = h.execute(work)
+    finally:
+        holder.communicate('')
+    assert msg['result'] == 'failed'
+    assert msg['error_code'] == error_codes.LOCK_CONTENTION
+    assert h.complete(work, msg) is False
+
+
+# --- namespace verification --------------------------------------------------------------------------------------
+
+def test_unexpected_enoent_is_detected(h):
+    work = h.dispatch('stat')
+    os.remove(h.path_of(work['data']['target']))
+    assert h.complete(work, h.execute(work)) is True
+
+
+def test_enoent_on_delete_itself_is_detected(h):
+    work = h.dispatch('delete')
+    os.remove(h.path_of(work['data']['target']))
+    assert h.complete(work, h.execute(work)) is True
+
+
+def test_enoent_after_dispatched_delete_is_benign(h):
+    stat_work = h.dispatch('stat')
+    _, msg, critical = h.run('delete')
+    assert msg['result'] == 'success' and not critical
+    msg = h.execute(stat_work)
+    assert msg['result'] == 'failed'
+    assert h.complete(stat_work, msg) is False
+
+
+def test_request_after_dispatched_delete_does_not_expect_file(h):
+    h.dispatch('delete')
+    assert h.dispatch('stat')['data']['verify_exists'] is False
+
+
+def test_enoent_on_synced_directory_is_detected(h):
+    work = h.dispatch('list')
+    d = h.only_dir()
+    for name in os.listdir(h.path_of('/' + d)):
+        os.remove(h.path_of('/' + d + '/' + name))
+    os.rmdir(h.path_of('/' + d))
+    assert h.complete(work, h.execute(work)) is True
+
+
+def test_rename_exist_destination_comes_from_destination_dir(tmp_path):
+    harness = Harness(str(tmp_path))
+    for _ in range(3):
+        harness.run('mkdir')
+    for _ in range(12):
+        harness.run('touch')
+    for _ in range(50):
+        data = request_action('rename_exist', logger, harness.dir_tree, io_type='sequential')
+        if data is None:
+            continue
+        dst_dir, dst_name = data['rename_dest'].strip('/').split('/')
+        assert harness.dir_tree.get_dir_by_name(dst_dir).data.get_file_by_name(dst_name) is not None
+
+
+# --- controller ---------------------------------------------------------------------------------------------------
+
+def _bare_controller(dir_tree, strict):
+    c = object.__new__(Controller)
+    c.logger = logger
+    c._dir_tree = dir_tree
+    c._strict = strict
+    c.critical_errors = 0
+    c.stop_event = threading.Event()
+    c.test_stats = {'total': 0,
+                    'success': {'total': 0, 'read': 0, 'stat': 0},
+                    'failed': {'total': 0, 'read': 0, 'stat': 0}}
+    return c
+
+
+def test_strict_mode_stops_on_corruption(h):
+    h.run('write')
+    work = h.dispatch('read')
+    corrupt(h, work)
+    msg = h.execute(work)
+    controller = _bare_controller(h.dir_tree, strict=True)
+    controller._process_results('w1', Job(work), msg)
+    assert controller.critical_errors == 1
+    assert controller.stop_event.is_set()
+
+
+def test_handler_exception_is_isolated(h):
+    work = h.dispatch('read')
+    msg = h.execute(work)
+    del msg['data']['hash']
+    controller = _bare_controller(h.dir_tree, strict=False)
+    controller._process_results('w1', Job(work), msg)
+    assert controller.critical_errors == 1
+    assert not controller.stop_event.is_set()

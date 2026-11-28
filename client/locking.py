@@ -60,7 +60,7 @@ class FLock(object):
                 if is_overlap(offset, length, lock['offset'], lock['length']):
                     raise LockException(errno.EAGAIN, "Resource temporarily unavailable")
         # No overlapping locks found. Locking the file
-        lock_id = xxhash.xxh64("".join(map(str, [fd, self.host, self.pid, offset, length]))).intdigest()
+        lock_id = xxhash.xxh64("".join(map(str, [fd, self.host, self.pid, offset, length])).encode()).intdigest()
         self.locking_db.hmset(file_handle, {
             lock_id: json.dumps({
                 "host": self.host,
@@ -82,7 +82,7 @@ class FLock(object):
         """
         if self.locking_type != "application":
             return
-        lock_id = xxhash.xxh64("".join(map(str, [fid, self.host, self.pid, offset, length]))).intdigest()
+        lock_id = xxhash.xxh64("".join(map(str, [fid, self.host, self.pid, offset, length])).encode()).intdigest()
         self.locking_db.hdel(os.fstat(fid).st_ino, lock_id)
 
     def _lock_stub(self, fd, lock_type, length, offset, whence=0):

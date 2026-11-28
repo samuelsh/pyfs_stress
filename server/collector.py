@@ -3,9 +3,9 @@ Collector service provides methods for collection of test runtime results result
 
 2017 - samuels(c)
 """
-import time
-
 from logger import server_logger
+
+STATS_INTERVAL = 60
 
 
 class Collector:
@@ -17,7 +17,8 @@ class Collector:
         self.kwargs = kwargs
 
     def run(self):
-        time.sleep(60)
+        if self.stop_event.wait(STATS_INTERVAL):
+            return
         while not self.stop_event.is_set():
             self.logger.info("{0}".format("############################"))
             self.logger.info("{0}".format("#### Test Runtime Stats ####"))
@@ -47,4 +48,4 @@ class Collector:
             for worker_id, work in self.kwargs.get('workers', {}).items():
                 total_work += len(work)
             self.logger.info(f"Total work items: {total_work}")
-            time.sleep(60)
+            self.stop_event.wait(STATS_INTERVAL)

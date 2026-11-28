@@ -1,0 +1,180 @@
+# pyfs_stress milestones
+
+Milestones are ordered by priority. Each one lists its items and the exit
+criteria that must hold before it is considered done. Items reference the
+review of the "fixes and improvements" plan (Nov 2026).
+
+Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
+
+| Milestone | Status |
+|-----------|--------|
+| M0 Credential hygiene | Code done; owner actions open |
+| M1 Data integrity verification | Done |
+| M2 Clean shutdown, strict pass/fail | Done; smoke-tested on the lab cluster (one open decision: `ENOLCK`) |
+| M3 Process/thread model, config propagation | Open |
+| M4 Application (Redis) locking | Open |
+| M5 State hygiene, cleanup, reproducibility | Partially done |
+
+---
+
+## M0 -- Credential hygiene (immediate)
+
+Real passwords are committed in `server/config.json` and
+`client/smb_params.json`. Both are listed in `.gitignore` but were still
+tracked, so `.gitignore` had no effect.
+
+- [x] Stop tracking `server/config.json` and `client/smb_params.json`
+      (`git rm --cached`), keep local copies.
+- [x] Add `client/smb_params.json.example` and document both templates in the
+      README.
+- [ ] **Owner action:** rotate every password that was committed.
+- [ ] **Owner decision:** purge the files from history (`git filter-repo`),
+      which requires a force push and re-clone by all users.
+
+Exit criteria: `git ls-files` lists no credential files; templates exist.
+
+---
+
+## M1 -- Data integrity verification actually works
+
+The tool's core purpose (catching lost files and corrupted data) was
+effectively disabled.
+
+- [x] **Byte-accurate chunk size.** Client `write` reported `repeats`
+      (e.g. 256) instead of bytes written (4096). Reads fetched 256 bytes and
+      compared against a 4096-byte checksum; sequential offsets, file sizes
+      and lock ranges were all wrong.
+- [x] **One hash type.** xxh64 `intdigest()` everywhere (`EMPTY_HASH` in
+      `tree/dirtree.py`); the initial hash was a hex string, so never-written
+      files always mismatched.
+- [x] **Snapshot-based verification instead of timestamps.** Verification
+      compared client timestamps (UTC, different hosts) against server local
+      time, and the read check condition was inverted. Replaced with
+      dispatch-time snapshots recorded in each request:
+  - per-file write generation + in-flight write tracking
+    (`File.begin_write`/`end_write`) decides whether a read can be verified
+    (`verify_data`, `wgen`);
+  - per-file namespace generation (`File.begin_remove`) decides whether
+    `ENOENT` is unexpected (`verify_exists`, `ns_gen`).
+- [x] **Uniform failure target.** On `OSError` the client sent
+      `mount//dir/file`, which the server parsed as directory `''`, so every
+      `ENOENT` check passed. All client messages now carry the relative target
+      plus a separate `mount_point`.
+- [x] **Handlers see the original request** (`response_action(..., request)`).
+- [x] **`rename_exist_request`** picked the destination file from the source
+      directory.
+- [x] **Rename keeps integrity state** and only stays verifiable if the
+      source was quiet at dispatch and not written since.
+- [x] **Read corruption is critical** (counts for `--strict` and exit code).
+- [x] **`ENOENT` on `list` is verified** instead of ignored (directories are
+      never removed from disk by the tool).
+- [x] **Per-message exception isolation** in the controller.
+- [x] **Round-trip tests** (`tests/test_roundtrip.py`): real client operations
+      on a temp directory through the real server handlers, including injected
+      corruption, unexpected `ENOENT`, and rename/write races.
+
+---
+
+## M2 -- Clean shutdown and `--strict` as a real pass/fail
+
+- [x] **Message loss in the controller (new finding).** The 4 outgoing worker
+      DEALER sockets were connected to the same `inproc://backend` that fanned
+      client messages out round-robin, but never read from it: 20% of client
+      messages (`connect`, `job_done`) were silently dropped (reproduced:
+      400/2000 lost). Replaced the proxy + 20 worker threads with one I/O
+      thread that owns the ROUTER socket and polls with a timeout.
+- [x] **Exit hang (new finding).** Every result was put on a
+      `multiprocessing.Queue` for a CSV writer that is commented out; the queue
+      buffered the whole run in memory and blocked interpreter exit once the
+      pipe filled. Queue removed.
+- [x] Controller loop, job generator and Collector all observe `stop_event`;
+      threads are joined with a timeout; journal closed on exit.
+- [x] `fileops_server.py` exit codes: `0` clean, `1` critical errors, `2`
+      crash, `130` Ctrl+C. End-of-run summary logged.
+- [x] End-to-end tests (`tests/test_controller_e2e.py`): real sockets,
+      concurrent fake clients, no false positives, strict mode stops the run by
+      itself, exit code mapping.
+- [x] Smoke runs against a real cluster (see below).
+
+### Smoke runs on the lab cluster (bare-metal loopback, NFSv3, 4 VIP mounts, native locking)
+
+180 s runs, ~12-17k operations each. Clean startup, shutdown, unmount and
+exit codes in every run. Findings and fixes:
+
+- [x] **xxhash 4.x rejects `str`** (the lab has 4.1.0, 3.x accepted it):
+      `tree.dirtree.name_hash()` and the lock-id hash now encode first.
+- [x] **Native lock contention was critical.** `lockf(LOCK_NB)` on a range
+      held by another worker raises `EAGAIN`/`EACCES`; the client now reports
+      `LOCK_CONTENTION` (benign for read/write).
+- [x] **Almost no reads were verified.** With 1000 queued jobs per worker
+      almost every read overlapped a write (12 verified non-empty reads in a
+      run). Default queue depth is now 4 (`max_jobs_per_worker` in the test
+      config): 1471 verified reads in a comparable run.
+- [x] **False corruption and false `ENOENT` from the NFS lookup cache.**
+      Every VIP is a separate mount with its own dentry cache. Within the
+      directory attribute-cache window (30-60 s) a mount resolved a recreated
+      name to the old, renamed inode (reads returned a hole / EOF instead of
+      the data just written through another mount) and kept negative dentries
+      for files created through another mount. Clients now mount with
+      `lookupcache=none` by default (`--mount_options`); with it the run went
+      from 4 critical errors to 1 (the `ENOLCK` below).
+- [x] **`ENOLCK` on read locks stays critical (RFC 1813 Appendix II).**
+      Once per run, always a lock request 0.1-9 ms after the same file was
+      deleted through another mount (a write in the same race gets `ESTALE`,
+      and the server answers unlocks on deleted files with `NLM4_STALE_FH`).
+      The RFC defines `NLM4_STALE_FH` for a removed file, which Linux maps to
+      `ESTALE` (benign). Linux returns `ENOLCK` only for
+      `NLM4_DENIED_NOLOCKS` (server out of resources), `NLM4_FAILED` or an
+      unknown status, so the server is not answering per the RFC.
+- [ ] Capture the actual NLM status (`lockd:nlmclnt_lock` tracepoint) in a
+      long `--strict` run and raise it with the NFS team.
+- Expected noise, not errors: `ESTALE` on operations racing a delete,
+  `touch` `EEXIST` after a write recreated the name, kernel
+  `lockd: unexpected unlock status: 7`.
+
+---
+
+## M3 -- Process/thread model and config propagation
+
+- [ ] Remove the `DirTree`/`Directory` `RLock`s (all mutation happens on the
+      controller thread) or build `DirTree` inside the controller process.
+      Today the locks make `DirTree` unpicklable, which breaks `spawn`
+      (macOS) and `forkserver` (Linux default from Python 3.14).
+- [ ] Fix the real race: `Collector` iterates `client_workers`/`test_stats`
+      while the controller mutates them. Publish snapshots instead.
+- [ ] Propagate `REDIS_SERVER`, `REDIS_PORT`, `CTRL_MSG_PORT`,
+      `PUBSUB_LOGGER_PORT` to remote clients (today clients silently fall
+      back to `localhost`).
+- [ ] Add Python 3.13/3.14 to the CI matrix.
+
+---
+
+## M4 -- Application (Redis) locking
+
+- [ ] `LOCK_UN` releases the caller's lock instead of re-checking overlap
+      (currently every unlock raises `EAGAIN` and leaks the lock).
+- [ ] Shared locks are compatible with each other.
+- [ ] Atomic check-and-set (Lua script or `WATCH`/`MULTI`).
+- [ ] Define length `0` as "to EOF" (fcntl semantics) and update
+      `test_no_overlap_zero_length`.
+- [ ] Fix `delete`'s `release()` call (length/offset swapped, different fd).
+- [ ] Reconsider `EAGAIN` being benign for `write`/`truncate`: it currently
+      hides the locking breakage above.
+
+---
+
+## M5 -- State hygiene, cleanup, reproducibility
+
+- [ ] Prune deleted/renamed files from `files_dict` (unbounded growth, rising
+      share of operations on non-existent files).
+- [ ] Fix `_nids` bookkeeping (`mkdir_request` pops the ID immediately, so
+      `get_random_dir()` never returns anything) and
+      `get_random_dir_files()` (reads the never-filled `files` list).
+- [~] Remove dead code: done for `server/controller.py` and the CSV writer
+      queue. Open: `server/CSVWriter.py`, `build_recursive_tree`,
+      `read_direct`/`write_direct`, the `treelib` dependency, `argparse` in
+      `requirements.txt`. Pin dependency versions.
+- [ ] Journal: record results as well as requests, millisecond timestamps,
+      mark re-queued jobs. Document that `--seed` does not make runs
+      reproducible on its own (async timing, unseeded client choices).
+- [ ] Replace `TestSeedLogic` (tests Python's `random`, not our code).

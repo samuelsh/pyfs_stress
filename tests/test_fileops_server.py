@@ -25,6 +25,19 @@ class TestGetArgs:
         assert args.locking == 'native'
         assert args.seed is None
         assert args.strict is False
+        assert args.duration is None
+
+    def test_nfs_lookup_cache_disabled_by_default(self, monkeypatch):
+        monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c'])
+        assert get_args().mount_options == 'lookupcache=none'
+
+    def test_mount_options_can_be_cleared(self, monkeypatch):
+        monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c', '--mount_options', ''])
+        assert get_args().mount_options == ''
+
+    def test_duration_is_int(self, monkeypatch):
+        monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c', '--duration', '300'])
+        assert get_args().duration == 300
 
     def test_all_args(self, monkeypatch):
         monkeypatch.setattr('sys.argv', [

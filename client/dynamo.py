@@ -10,7 +10,7 @@ import sys
 import socket
 import redis
 
-from datetime import datetime
+from datetime import datetime, timezone
 from config.redis_config import redis_config
 from locking import FLock
 
@@ -22,21 +22,24 @@ from config import error_codes
 
 
 def timestamp():
-    return datetime.utcnow().strftime('%Y/%m/%d %H:%M:%S.%f')
+    return datetime.now(timezone.utc).strftime('%Y/%m/%d %H:%M:%S.%f')
 
 
-def build_message(result, action, data, time_stamp, error_code=None, error_message=None, path=None, line=None):
+def build_message(result, action, data, time_stamp, error_code=None, error_message=None, path=None, line=None,
+                  mount_point=None):
     """
-    Result message format: Success message format: {'result', 'action', 'target', 'data:{'dirsize, }', 'timestamp'}
-    Failure message format: {'result', 'action', 'error_code', 'error_message', 'path', 'linenumber', 'timestamp',
-    'data:{}'}
+    'target' is always the path relative to the mount point, exactly as received from the controller
+    ('<dir>' for mkdir, '/<dir>' or '/<dir>/<file>' otherwise).
+    Success message format: {'result', 'action', 'target', 'mount_point', 'data', 'timestamp'}
+    Failure message format: {'result', 'action', 'error_code', 'error_message', 'target', 'mount_point', 'linenum',
+    'timestamp', 'data'}
     """
     if result == 'success':
-        message = {'result': result, 'action': action, 'target': path,
+        message = {'result': result, 'action': action, 'target': path, 'mount_point': mount_point,
                    'timestamp': time_stamp, 'data': data}
     else:
         message = {'result': result, 'action': action, 'error_code': error_code, 'error_message': error_message,
-                   'target': path, 'linenum': line,
+                   'target': path, 'mount_point': mount_point, 'linenum': line,
                    'timestamp': time_stamp, 'data': data}
     return message
 
@@ -137,12 +140,12 @@ class Dynamo(object):
                 data = response
         except OSError as os_error:
             return build_message('failed', action, data, timestamp(), error_code=os_error.errno,
-                                 error_message=os_error.strerror,
-                                 path='/'.join([mount_point, work['data']['target']]),
-                                 line=sys.exc_info()[-1].tb_lineno)
+                                 error_message=os_error.strerror, path=work['data']['target'],
+                                 line=sys.exc_info()[-1].tb_lineno, mount_point=mount_point)
         except Exception as unhandled_error:
             self.logger.exception(unhandled_error)
-            return build_message('failed', action, data, timestamp(), error_message=unhandled_error.args[0],
-                                 path=''.join([mount_point, work['data']['target']]),
-                                 line=sys.exc_info()[-1].tb_lineno)
-        return build_message('success', action, data, timestamp(), path=work['data']['target'])
+            return build_message('failed', action, data, timestamp(), error_message=str(unhandled_error),
+                                 path=work['data']['target'], line=sys.exc_info()[-1].tb_lineno,
+                                 mount_point=mount_point)
+        return build_message('success', action, data, timestamp(), path=work['data']['target'],
+                             mount_point=mount_point)
