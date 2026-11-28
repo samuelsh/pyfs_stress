@@ -170,7 +170,8 @@ non-empty reads count as a critical error: a run that checked almost nothing doe
 
 A worker whose job has been outstanding longer than `job_deadline_s` (a hung operation, e.g. on a hard
 NFS mount, or a dead client) is reported once as a critical error and gets no new work until its overdue
-jobs finish.
+jobs finish. At shutdown, jobs still without a result are counted in the summary and the 10 oldest are
+logged with their age; most were sent in the last seconds, older ones point at hung operations.
 
 Optional keys in `server/config.json`:
 

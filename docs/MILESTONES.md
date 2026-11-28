@@ -438,6 +438,9 @@ architecture review (Nov 28), not started.
       in flight at shutdown. Not seen in the 10:28 rerun (11,568 operations,
       0 critical errors, 8 `rename_dir`s, 5 `rmdir`s); the jobs without a
       result there were all sent in the last 38 s.
+      Shutdown now processes results that already arrived, then counts the
+      jobs still without one in the run summary and logs the 10 oldest with
+      their age, so a recurrence shows which side hangs.
 - [x] **False hash mismatch: a mutation in flight follows the inode through
       renames (lab, 10:17).** A truncate on a hot file took 88 s. While
       it ran, the file was renamed and then moved over another name; a

@@ -268,6 +268,19 @@ def test_jobs_within_deadline_are_not_reported():
     assert controller.critical_errors == 0 and controller._get_next_worker_id() == b'w1'
 
 
+def test_jobs_without_a_result_are_reported_oldest_first(caplog, monkeypatch):
+    monkeypatch.setattr(async_controller, 'IN_FLIGHT_REPORTED', 2)
+    jobs = [_sent_job(t) for t in (900, 100, 990)]
+    controller = _controller_with_workers({b'w1': {jobs[0].id: jobs[0], jobs[1].id: jobs[1]},
+                                           b'w2': {jobs[2].id: jobs[2]}})
+    controller._clock = lambda: 1000.0
+    with caplog.at_level(logging.WARNING, logger='test'):
+        assert controller._report_in_flight() == 3
+    assert [r.getMessage() for r in caplog.records] == [
+        "[b'w1']: no result at shutdown for write /d/f, sent 900s before",
+        "[b'w1']: no result at shutdown for write /d/f, sent 100s before"]
+
+
 @pytest.mark.parametrize("checks, expected_critical", [
     ({'verified': 4, 'skipped': 96}, 1),  # below 5% of 100 reads
     ({'verified': 5, 'verified_empty': 95}, 0),

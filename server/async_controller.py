@@ -29,6 +29,7 @@ MIN_READS_TO_JUDGE = 100
 # while the cluster was degraded.
 JOB_DEADLINE_S = 300
 DEADLINE_CHECK_INTERVAL_S = 1
+IN_FLIGHT_REPORTED = 10  # jobs without a result listed at shutdown; the summary has the full count
 
 
 __author__ = 'samuels'
@@ -320,10 +321,23 @@ class Controller(object):
             self.stop_event.set()
             self._shutdown()
 
+    def _report_in_flight(self):
+        """Jobs without a result at shutdown, oldest first. Most were sent just before the end; old ones are hung
+        operations the deadline has not caught yet (lab, 10:17: 129 jobs, the oldest sent 3 minutes before)."""
+        now = self._clock()
+        jobs = sorted(((job, w) for w, work in self.client_workers.items() for job in work.values()),
+                      key=lambda job_worker: job_worker[0].sent_at)
+        for job, worker_id in jobs[:IN_FLIGHT_REPORTED]:
+            self.logger.warning(f"[{worker_id}]: no result at shutdown for {job.work['action']} "
+                                f"{job.work['data'].get('target')}, sent {now - job.sent_at:.0f}s before")
+        return len(jobs)
+
     def _shutdown(self):
         self._server_thread.join(timeout=THREAD_JOIN_TIMEOUT)
         if self._server_thread.is_alive():
             self.logger.warning(f"Thread {self._server_thread.name} did not stop within {THREAD_JOIN_TIMEOUT}s")
+        self._process_incoming_messages()
+        in_flight = self._report_in_flight()
         if self._journal:
             self._journal.close()
             if self._verify_entries is None:
@@ -342,7 +356,7 @@ class Controller(object):
             f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified; "
             f"{self._dir_tree.listed_names_checked} listed names checked; inode checked "
             f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}; "
-            f"{self._dir_tree.old_data_checked} reads of old data")
+            f"{self._dir_tree.old_data_checked} reads of old data; {in_flight} jobs without a result")
 
     def _check_read_coverage(self):
         """A run that verifies (almost) no data must not pass just because it found no corruption."""
