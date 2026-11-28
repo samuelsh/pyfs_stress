@@ -164,24 +164,26 @@ class TestLoadConfig:
 # Seed determinism (extracted logic from main)
 # ---------------------------------------------------------------------------
 
-class TestSeedLogic:
-    """The seed logic from main():
-        seed = args.seed if args.seed is not None else int(time.time() * 1000) % (2**31)
-    """
+def test_the_seed_fixes_the_tree_names_and_the_job_choices(tmp_path, monkeypatch):
+    import random
+    import fileops_server
+    drawn = []
 
-    def test_explicit_seed_used(self):
-        import random
-        seed = 42
-        random.seed(seed)
-        seq_a = [random.randint(0, 1000) for _ in range(10)]
-        random.seed(seed)
-        seq_b = [random.randint(0, 1000) for _ in range(10)]
-        assert seq_a == seq_b
+    class Recording:
+        critical_errors = 0
 
-    def test_auto_seed_within_range(self):
-        import time
-        seed = int(time.time() * 1000) % (2**31)
-        assert 0 <= seed < 2**31
+        def __init__(self, stop_event, dir_tree, *args, **kwargs):
+            drawn.append((dir_tree.root.name, [next(dir_tree.file_names) for _ in range(3)], random.random()))
+
+        def run(self):
+            pass
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(fileops_server, 'Controller', Recording)
+    for seed in (7, 7, 8):
+        with pytest.raises(SystemExit):
+            fileops_server.run_controller(None, {}, None, seed=seed)
+    assert drawn[0] == drawn[1] != drawn[2]
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +207,20 @@ class TestOperationJournal:
         assert entry["job_id"] == 1
         assert entry["action"] == "mkdir"
         assert entry["data"]["target"] == "/d1"
+
+    def test_records_results_and_requeues_with_milliseconds(self, tmp_path):
+        from server.journal import OperationJournal
+        journal = OperationJournal(output_dir=str(tmp_path))
+        journal.record('j1', "touch", {"target": "/d1/f1"})
+        journal.requeued('j1', b'w1')
+        journal.result('j1', b'w2', {"result": "success", "action": "touch"})
+        journal.close()
+
+        with open(journal.path) as f:
+            entries = [json.loads(line) for line in f]
+        assert [(e["event"], e["job_id"]) for e in entries] == [("request", 'j1'), ("requeued", 'j1'), ("result", 'j1')]
+        assert entries[2]["message"]["result"] == "success"
+        assert len(entries[0]["ts"].rsplit(".", 1)[1]) == 3
 
     def test_journal_path_contains_timestamp(self, tmp_path):
         from server.journal import OperationJournal

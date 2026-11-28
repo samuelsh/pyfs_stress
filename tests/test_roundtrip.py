@@ -1009,6 +1009,7 @@ def _bare_controller(dir_tree, strict):
     c.logger = logger
     c._dir_tree = dir_tree
     c._strict = strict
+    c._journal = None
     c.critical_errors = 0
     c.stop_event = threading.Event()
     c.test_stats = {'total': 0,

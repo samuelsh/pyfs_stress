@@ -18,6 +18,7 @@ ROOT = os.path.join(os.path.dirname(__file__), '..')
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'client'))
 
+import config  # noqa: E402
 import dynamo  # noqa: E402
 import fileops_server  # noqa: E402
 import response_actions as client_actions  # noqa: E402
@@ -25,6 +26,7 @@ from locking import FLock  # noqa: E402
 from server import async_controller, request_actions, response_actions as server_responses  # noqa: E402
 from server.async_controller import AsyncControllerServer, Controller, Job  # noqa: E402
 from server.collector import Collector  # noqa: E402
+from server.journal import OperationJournal  # noqa: E402
 from server.response_actions import involved  # noqa: E402
 from tree import dirtree  # noqa: E402
 from tree.dirtree import DirTree, Directory, File  # noqa: E402
@@ -68,7 +70,7 @@ class FakeClient(threading.Thread):
         sock.setsockopt(zmq.LINGER, 0)
         sock.identity = self.name.encode()
         sock.connect(f"tcp://127.0.0.1:{self.port}")
-        sock.send_json({'message': 'connect'})
+        sock.send_json({'message': 'connect', 'protocol': config.PROTOCOL_VERSION})
         poller = zmq.Poller()
         poller.register(sock, zmq.POLLIN)
         while not self.stop.is_set():
@@ -252,6 +254,40 @@ def test_a_full_worker_gets_its_next_job_as_soon_as_a_result_arrives(run_dir):
         run_thread.join(timeout=10)
         clients_stop.set()
     assert controller.test_stats['total'] > 50, "a fixed 100 ms wait between jobs allows about 10 per second"
+
+
+def test_every_result_is_journaled(run_dir):
+    journal = OperationJournal(str(run_dir / 'logs'))
+    controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=2, strict=False,
+                                                                        _journal=journal)
+    try:
+        time.sleep(0.5)
+    finally:
+        stop_event.set()
+        run_thread.join(timeout=10)
+        clients_stop.set()
+    with open(journal.path) as f:
+        events = [json.loads(line)['event'] for line in f]
+    assert events.count('result') == controller.test_stats['total'] > 0
+
+
+def test_a_worker_from_another_protocol_version_gets_no_work():
+    controller = _controller_with_workers({})
+    controller._handle_worker_message(b'old', {'message': 'connect'})
+    assert controller.client_workers == {} and controller.critical_errors == 1
+    controller._handle_worker_message(b'new', {'message': 'connect', 'protocol': config.PROTOCOL_VERSION})
+    assert list(controller.client_workers) == [b'new'] and controller.critical_errors == 1
+
+
+def test_a_disconnect_journals_each_requeued_job(tmp_path):
+    controller = _controller_with_workers({b'w1': {'j1': object(), 'j2': object()}})
+    controller._work_to_requeue = []
+    controller._journal = OperationJournal(str(tmp_path))
+    controller._handle_worker_message(b'w1', {'message': 'disconnect'})
+    controller._journal.close()
+    with open(controller._journal.path) as f:
+        assert [(e['event'], e['job_id']) for e in map(json.loads, f)] == [('requeued', 'j1'), ('requeued', 'j2')]
+    assert len(controller._work_to_requeue) == 2
 
 
 def test_overdue_worker_is_reported_once_and_skipped_until_it_recovers():

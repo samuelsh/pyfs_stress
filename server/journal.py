@@ -1,7 +1,7 @@
 """
-Append-only operation journal for reproducibility.
-Each dispatched job is written as a single JSON line.
+Append-only operation journal: one JSON line per dispatched request, result and re-queued job.
 """
+import datetime
 import json
 import os
 import time
@@ -18,15 +18,20 @@ class OperationJournal:
     def path(self):
         return self._path
 
-    def record(self, job_id, action, data):
-        entry = {
-            "ts": time.strftime("%Y/%m/%d %H:%M:%S"),
-            "job_id": job_id,
-            "action": action,
-            "data": data,
-        }
+    def _write(self, event, job_id, **fields):
+        entry = {"ts": datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S.%f")[:-3], "event": event,
+                 "job_id": job_id, **fields}
         self._fh.write(json.dumps(entry, default=str) + "\n")
         self._fh.flush()
+
+    def record(self, job_id, action, data):
+        self._write("request", job_id, action=action, data=data)
+
+    def result(self, job_id, worker_id, message):
+        self._write("result", job_id, worker=worker_id, message=message)
+
+    def requeued(self, job_id, worker_id):
+        self._write("requeued", job_id, worker=worker_id)
 
     def close(self):
         self._fh.close()

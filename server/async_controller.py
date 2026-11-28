@@ -10,7 +10,7 @@ import uuid
 import os
 import zmq
 from threading import Thread
-from config import CTRL_MSG_PORT
+from config import CTRL_MSG_PORT, PROTOCOL_VERSION
 from logger import server_logger
 from server import helpers
 from server.collector import Collector
@@ -243,11 +243,16 @@ class Controller(object):
     def _handle_worker_message(self, worker_id, message):
         """Handle a message from the worker identified by worker_id.
 
-        {'message': 'connect'}
+        {'message': 'connect', 'protocol': PROTOCOL_VERSION}
         {'message': 'disconnect'}
         {'message': 'job_done', 'job_id': 'xxx', 'result': 'yyy'}
         """
         if message['message'] == 'connect':
+            if message.get('protocol') != PROTOCOL_VERSION:
+                self.logger.error(f"[{worker_id}]: protocol {message.get('protocol')}, controller speaks "
+                                  f"{PROTOCOL_VERSION}: stale client deployment, no work for it")
+                self._record_critical()
+                return
             assert worker_id not in self.client_workers
             self.client_workers[worker_id] = {}
             self.logger.info(f'[{worker_id}]: connect')
@@ -257,6 +262,9 @@ class Controller(object):
             remaining_work = self.client_workers.pop(worker_id, {})
             self._stalled_workers.discard(worker_id)
             self._work_to_requeue.extend(remaining_work.values())
+            if self._journal:
+                for job_id in remaining_work:
+                    self._journal.requeued(job_id, worker_id)
             self.logger.info(f'[{worker_id}]: disconnect, {len(remaining_work)} jobs re-queued')
         elif message['message'] == 'job_done':
             result = message['result']
@@ -277,6 +285,8 @@ class Controller(object):
         """
         formatted_message = helpers.message_to_pretty_string(incoming_message)
         self.logger.debug(f'[{worker_id}]: finished {job.id}, result: {formatted_message}')
+        if self._journal:
+            self._journal.result(job.id, worker_id, helpers.names_counted(incoming_message))
         self.collect_message_stats(incoming_message)
         try:
             is_critical = response_action(self.logger, incoming_message, self.dir_tree, job.work['data'])

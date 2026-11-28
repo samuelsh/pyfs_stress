@@ -14,7 +14,7 @@ from locking import FLock
 
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 from logger import pubsub_logger
-from config import CTRL_MSG_PORT
+from config import CTRL_MSG_PORT, PROTOCOL_VERSION
 from response_actions import response_action
 
 
@@ -71,7 +71,7 @@ class Dynamo(object):
             msg = None
             job_id = None
             # Send a connect message
-            self._socket.send_json({'message': 'connect'})
+            self._socket.send_json({'message': 'connect', 'protocol': PROTOCOL_VERSION})
             self.logger.debug(f"Client {self._socket.identity} sent back 'connect' message.")
             # Poll the socket for incoming messages. This will wait up to
             # 0.1 seconds before returning False. The other way to do this
