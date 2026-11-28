@@ -271,8 +271,9 @@ def truncate_success(logger, incoming_message, dir_tree, request):
         wfile.data_pattern_offset = wfile.size
         wfile.data_pattern_len = 0
         wfile.data_pattern_hash = EMPTY_HASH
+    exact = not wfile.write_overlap  # an overlapping mutation may land before or after it on the server
     wfile.end_write(bool(request.get('verify_data')))
-    wfile.size_known = True
+    wfile.size_known = exact and not wfile.writes_in_flight()
     logger.debug(f"Truncating file {request['target']} to {wfile.size} bytes")
     return False
 

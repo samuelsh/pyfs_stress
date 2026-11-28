@@ -476,6 +476,13 @@ architecture review (Nov 28), not started.
       (failed mutation, hot source of a rename) are learned from the next
       operation that sees them. First lab run (13:34): 11,561 operations,
       inode checked 2,746 times and size 3,921 times, 0 critical errors.
+- [x] **False size mismatch: truncate on an old name (lab, 16:12).** On a
+      hot file, a truncate to 4096 opened the inode just before a rename
+      and finished 12.8 s later, 3 s after a truncate to 256 GiB on the new
+      name. That one had marked the size as known, so the next read (size
+      4096) was critical. A truncate now makes the size known only if no
+      other mutation overlapped it and none on a name the file was renamed
+      from is still pending.
 - [ ] Hard links and symlinks, if wanted.
 - [x] Re-read old data. Only ~10 directories are active and a directory is
       never checked again after 10,000 touches, so data written long ago was

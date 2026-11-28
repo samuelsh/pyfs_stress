@@ -458,6 +458,31 @@ def test_failed_write_leaves_the_size_unknown_until_seen_again(plain, monkeypatc
     assert plain.dispatch('read')['data']['expect_size'] is not None
 
 
+def test_truncate_leaves_the_size_unknown_while_one_on_an_old_name_may_land(plain, monkeypatch):
+    """Seen in the lab (16:12): a truncate sent just before a rename finished 3 s after a truncate on the new name,
+    which had marked the size as known, so the next read was checked against the wrong size."""
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    late = plain.dispatch('truncate')
+    late_msg = plain.execute(late)  # opened the inode before the rename
+    moved = plain.run('rename')[1]['data']['rename_dest']
+    pin(plain, monkeypatch, moved)
+    plain.run('truncate')
+    plain.complete(late, late_msg)
+    assert plain.dispatch('read')['data']['expect_size'] is None
+
+
+def test_overlapping_truncates_leave_the_size_unknown(plain, monkeypatch):
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    _, msg, _ = plain.run('truncate')
+    assert plain.dispatch('read')['data']['expect_size'] == msg['data']['size'], "a lone truncate sets the size"
+    first, second = plain.dispatch('truncate'), plain.dispatch('truncate')
+    plain.complete(first, plain.execute(first))
+    plain.complete(second, plain.execute(second))
+    assert plain.dispatch('read')['data']['expect_size'] is None
+
+
 def test_files_of_a_retired_directory_are_re_read(plain, monkeypatch):
     monkeypatch.setattr(request_actions, 'OLD_DATA_READ_RATIO', 1)
     d = plain.only_dir()
