@@ -351,7 +351,13 @@ files.
       deadlines are still checked) and dispatches as soon as a result frees
       a worker. Local e2e harness, 8 fake workers x 4 jobs: 243 -> 1,899
       ops/s; one worker with one job at a time: 10 -> hundreds per second
-      (test). The local test suite went from ~16 s to ~7 s.
+      (test). The local test suite went from ~16 s to ~7 s. Lab (20:15,
+      180 s, seed 7, `logs/run32` holds the 19:53 run): 10,132 operations
+      (11,610 at 19:53: the cluster, not the controller, sets the pace
+      there), 0 critical errors, 834 verified reads of 1,868 (0.45), inode
+      checked 2,489 times and size 3,612, 0 suspected lost truncates. The
+      deployed client passed the protocol check; the journal holds 10,261
+      requests and 10,132 results, one per operation.
 - [x] Protocol version (`config.PROTOCOL_VERSION`) in the client's
       `connect` message; a worker from another version is logged, counted
       as a critical error and gets no work.
