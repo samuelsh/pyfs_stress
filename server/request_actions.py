@@ -7,9 +7,13 @@ against this snapshot instead of timestamps, so verification does not depend on 
 Files are picked with Directory.get_random_file(), which skips files that already have an operation in flight unless
 they are contended (hot). For all other files the snapshot is exact; the race fields only matter for hot files.
 """
+import random
+
 from utils import shell_utils
 
 __author__ = "samuels"
+
+OLD_DATA_READ_RATIO = 0.1  # share of reads that re-check files of retired directories
 
 
 def request_action(action, logger, dir_tree, **kwargs):
@@ -131,7 +135,20 @@ def stat_request(logger, dir_tree, **kwargs):
     return data
 
 
+def old_data_read(entry):
+    """A read of a file that no longer changes (retired directory, or a --verify list): its data, inode and size
+    must be exactly as recorded, and it must exist."""
+    return {'target': entry['target'], 'run_id': entry['run_id'], 'write_id': entry['write_id'],
+            'chunk_size': entry['chunk_size'], 'hash': entry['hash'], 'offset': entry['offset'], 'uuid': '',
+            'tid': 0, 'old_data': True, 'exclusive': True, 'expect_ino': entry['ino'], 'expect_size': entry['size']}
+
+
 def read_request(logger, dir_tree, **kwargs):
+    if dir_tree.archive and random.random() < OLD_DATA_READ_RATIO:
+        d, name, content = random.choice(dir_tree.archive)
+        if d.blocked:  # an ancestor is draining for a rename or rmdir
+            return None
+        return old_data_read(dict(content, target=f'{d.path}/{name}', run_id=dir_tree.run_id))
     data = {}
     rdir = dir_tree.get_random_dir()
     if not rdir:

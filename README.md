@@ -94,6 +94,7 @@ usage: fileops_server.py [-h] [-c CLIENTS [CLIENTS ...]] [-e EXPORT]
                          [-l {native,off}]
                          [--seed SEED] [--strict] [--duration SECONDS]
                          [--lookupcache {none,pos,all}] [--mount_options OPTIONS]
+                         [--verify EXPECTED_STATE]
                          cluster
 
 positional arguments:
@@ -113,6 +114,7 @@ optional arguments:
   --duration            Stop the run after this many seconds
   --lookupcache         NFS lookup cache mode (default: none)
   --mount_options       Extra NFS mount options for clients
+  --verify              Re-read the files of an earlier run instead of running a workload
 ```
 
 Verification assumes every mount sees the same namespace. With the NFS lookup cache enabled
@@ -143,6 +145,12 @@ listing could have run and names of hot files. Subdirectory names are compared u
 created, renamed or removed meanwhile. The inode seen by `stat`, `read`, `write` and `truncate`, and the size
 seen by the last three (they open the file, so NFS close-to-open gives fresh attributes), must match what
 earlier operations on any mount established.
+
+Files of retired directories never change again, so their expected data, inode and size are kept, and 10%
+of reads re-check one of them ("reads of old data" in the summary). At the end of a run, every file whose
+content is known is written to `logs/expected_state_<timestamp>.jsonl`. After a failover, upgrade or
+remount, run with `--verify` on that file (same export, no `--duration`): each file is read once through
+the clients, and missing files, bad data, a changed inode or size are critical errors.
 
 The controller sends at most one operation at a time per file (a rename over an existing file holds
 both), so it knows exactly what each read should return. Same-file races come from a few hot files per

@@ -95,6 +95,10 @@ def get_args():
                              "file for up to acdirmax seconds and report false corruption")
     parser.add_argument('--mount_options', type=str, default='',
                         help="Extra comma separated NFS mount options for clients")
+    parser.add_argument('--verify', type=str, metavar='EXPECTED_STATE',
+                        help="Instead of a workload, re-read every file listed in an expected_state_*.jsonl written "
+                             "at the end of an earlier run (e.g. after a failover or upgrade) and check its data, "
+                             "inode and size")
     args = parser.parse_args()
     args.mount_options = ','.join(filter(None, ['lookupcache=' + args.lookupcache, args.mount_options]))
     return args
@@ -229,7 +233,7 @@ EXIT_CRASH = 2
 
 
 def run_controller(event, test_config, clients_ready_event, file_names=None, seed=None, strict=False,
-                   port=config.CTRL_MSG_PORT):
+                   port=config.CTRL_MSG_PORT, verify=None):
     """Controller process entry point. Arguments must stay picklable: the DirTree and the journal are built here
     so the process also works with the 'spawn' and 'forkserver' start methods."""
     from server.journal import OperationJournal
@@ -239,6 +243,10 @@ def run_controller(event, test_config, clients_ready_event, file_names=None, see
         journal = OperationJournal()
         logger.info(f"Operation journal: {journal.path}")
         test_config = dict(test_config, _journal=journal, _strict=strict)
+        if verify:
+            with open(verify) as f:
+                test_config['_verify_entries'] = [json.loads(line) for line in f]
+            logger.info(f"Verifying {len(test_config['_verify_entries'])} files from {verify}")
         controller = Controller(event, dirtree.DirTree(file_names), test_config, clients_ready_event, port=port)
         controller.run()
     except Exception:
@@ -341,7 +349,8 @@ def main():
     logger.info("Starting controller")
     controller_process = Process(target=run_controller, name="controller",
                                  args=(stop_event, test_config, clients_ready_event),
-                                 kwargs={'file_names': file_names, 'seed': seed, 'strict': args.strict})
+                                 kwargs={'file_names': file_names, 'seed': seed, 'strict': args.strict,
+                                         'verify': args.verify})
     controller_process.start()
     _child_processes.append(controller_process)
     controller_process.join(timeout=args.duration)

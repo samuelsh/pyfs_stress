@@ -22,6 +22,7 @@ import response_actions as client_actions  # noqa: E402
 from config import error_codes  # noqa: E402
 from locking import FLock  # noqa: E402
 from server.async_controller import Controller, Job  # noqa: E402
+from server import request_actions  # noqa: E402
 from server.request_actions import request_action  # noqa: E402
 from server.response_actions import involved, response_action  # noqa: E402
 from tree import dirtree  # noqa: E402
@@ -449,6 +450,35 @@ def test_failed_write_leaves_the_size_unknown_until_seen_again(plain, monkeypatc
     assert plain.dispatch('read')['data']['expect_size'] is not None
 
 
+def test_files_of_a_retired_directory_are_re_read(plain, monkeypatch):
+    monkeypatch.setattr(request_actions, 'OLD_DATA_READ_RATIO', 1)
+    d = plain.only_dir()
+    plain.dir_tree.retire(d)
+    assert len(plain.dir_tree.archive) == 1, "only the written file has known content"
+    d.locked = True
+    assert request_actions.read_request(logger, plain.dir_tree) is None, "nothing starts under a draining rename"
+    d.locked = False
+    work = plain.dispatch('read')
+    assert involved(plain.dir_tree, work['data']) == d.chain(), "renames of its ancestors must wait for the read"
+    msg = plain.execute(work)
+    critical = plain.complete(work, msg)
+    assert work['data']['old_data'] and msg['result'] == 'success' and not critical
+    assert plain.dir_tree.old_data_checked == 1
+    work = plain.dispatch('read')
+    corrupt(plain, work)
+    assert plain.complete(work, plain.execute(work)) is True
+    work = plain.dispatch('read')
+    os.remove(plain.path_of(work['data']['target']))
+    assert plain.complete(work, plain.execute(work)) is True, "a lost old file is critical"
+
+
+def test_a_file_with_a_job_in_flight_is_not_archived(plain):
+    [written] = [f for f in plain.only_dir()._files if f.data_pattern_len]
+    plain.dir_tree.hold([written])
+    plain.dir_tree.retire(plain.only_dir())
+    assert plain.dir_tree.archive == [], "its in-flight write could still change the data"
+
+
 def mkdir_under(harness, monkeypatch, parent):
     choice = random.choice
     with monkeypatch.context() as m:
@@ -475,6 +505,14 @@ def test_subdirectories_are_compared(nested):
     os.rmdir(nested.path_of(nested.parent.path + '/stray'))
     os.rmdir(nested.path_of(nested.child.path))
     assert nested.run('list')[2] is True
+
+
+def test_expected_state_follows_directory_renames_and_skips_locked_directories(nested):
+    nested.run('rename_dir')
+    [entry] = nested.dir_tree.expected_state()
+    assert entry['target'].startswith(nested.parent.path + '/') and os.path.exists(nested.path_of(entry['target']))
+    nested.parent.locked = True
+    assert list(nested.dir_tree.expected_state()) == []
 
 
 @pytest.mark.parametrize('action', ['mkdir', 'rename_dir', 'rmdir'])

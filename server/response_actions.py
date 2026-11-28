@@ -34,6 +34,9 @@ def involved(dir_tree, request):
     """Tracked files and directories a request holds busy: the files it operates on (a rename over an existing file
     involves both) and every directory on their paths, so a directory is only renamed with nothing in flight
     beneath it."""
+    if request.get('old_data'):  # in a retired directory, whose active ancestors may still get renamed
+        directory = dir_tree.get_dir(posixpath.dirname(request['target']), retired=True)
+        return directory.chain() if directory is not None else []
     held = []
     for target in [request['target']] + ([request['rename_dest']] if 'rename_source' in request else []):
         directory = dir_tree.get_dir(target)
@@ -206,11 +209,14 @@ def stat_success(logger, incoming_message, dir_tree, request):
 
 
 def read_success(logger, incoming_message, dir_tree, request):
-    _, rfile = _lookup(dir_tree, request['target'])
-    if rfile is None or not request.get('verify_data') or rfile.write_gen != request['wgen']:
-        logger.debug(f"Read of {request['target']} overlapped a data mutation, not verifying")
-        dir_tree.read_checks['skipped'] += 1
-        return False
+    if request.get('old_data'):
+        dir_tree.old_data_checked += 1
+    else:
+        _, rfile = _lookup(dir_tree, request['target'])
+        if rfile is None or not request.get('verify_data') or rfile.write_gen != request['wgen']:
+            logger.debug(f"Read of {request['target']} overlapped a data mutation, not verifying")
+            dir_tree.read_checks['skipped'] += 1
+            return False
     dir_tree.read_checks['verified' if request['chunk_size'] else 'verified_empty'] += 1
     if incoming_message['data']['hash'] != request['hash']:
         logger.error(
@@ -437,6 +443,8 @@ def _stale_handle_raced(dir_tree, request):
 def handle_failure(logger, incoming_message, dir_tree, request):
     action = incoming_message['action']
     code = incoming_message['error_code']
+    if request.get('old_data'):  # nothing else touches the file: any failure, ENOENT included, is unexpected
+        return generic_error_handler(logger, incoming_message)
     _settle_failed_mutation(action, dir_tree, request)
     if action in ('touch', 'write'):
         _, f = _lookup(dir_tree, request['target'])

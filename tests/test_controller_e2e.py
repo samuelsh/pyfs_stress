@@ -22,7 +22,7 @@ import dynamo  # noqa: E402
 import fileops_server  # noqa: E402
 import response_actions as client_actions  # noqa: E402
 from locking import FLock  # noqa: E402
-from server import async_controller, response_actions as server_responses  # noqa: E402
+from server import async_controller, request_actions, response_actions as server_responses  # noqa: E402
 from server.async_controller import AsyncControllerServer, Controller, Job  # noqa: E402
 from server.collector import Collector  # noqa: E402
 from server.response_actions import involved  # noqa: E402
@@ -178,7 +178,8 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     assert not overlapped, "a job was dispatched on an exclusive file or under a directory being renamed"
     assert controller.test_stats['success']['rename_dir'] > 0
     assert controller.dir_tree.listed_names_checked > 0
-    assert controller.dir_tree.observed_checks['inode'] > 0 and controller.dir_tree.observed_checks['size'] > 0
+    if not contended_op_ratio:  # contention leaves only a handful of exclusive files
+        assert controller.dir_tree.observed_checks['inode'] > 0 and controller.dir_tree.observed_checks['size'] > 0
     assert controller.test_stats['success']['rmdir'] > 0 and controller.test_stats['failed']['rmdir'] > 0
     assert any(d.hot for d in controller.dir_tree.active) == bool(contended_op_ratio)
     pending = [job for work in controller.client_workers.values() for job in work.values()]
@@ -186,6 +187,33 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     held = sum(d.busy + sum(f.busy for f in d.files_dict.values()) for d in directories)
     # the stop can catch one built but undispatched job
     assert 0 <= held - sum(len(job.held) for job in pending) <= 2 + 2 * dirtree.MAX_DIR_DEPTH, "busy counts leaked"
+
+
+def test_expected_state_of_a_run_verifies_cleanly_and_catches_corruption(run_dir, monkeypatch):
+    monkeypatch.setattr(server_responses, 'MAX_FILES_PER_DIR', 10)  # directories retire, so old data gets re-read
+    monkeypatch.setattr(request_actions, 'OLD_DATA_READ_RATIO', 0.5)
+    controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=4, strict=False)
+    try:
+        assert wait_for(lambda: controller.dir_tree.old_data_checked > 10 and len(controller.dir_tree.archive) > 5,
+                        timeout=30)
+    finally:
+        stop_event.set()
+        run_thread.join(timeout=10)
+        clients_stop.set()
+    assert controller.critical_errors == 0
+    entries = list(controller.dir_tree.expected_state())
+    assert len(entries) > 1
+    with open(str(run_dir / 'mnt') + entries[0]['target'], 'r+b') as f:
+        f.seek(entries[0]['offset'])
+        f.write(b'X')
+
+    verifier, _, verify_thread, verify_clients_stop = start_controller(run_dir, n_clients=2, strict=False,
+                                                                       _verify_entries=entries)
+    verify_thread.join(timeout=30)
+    verify_clients_stop.set()
+    assert not verify_thread.is_alive(), "verification stops once every file has been read"
+    assert verifier.dir_tree.old_data_checked == verifier.test_stats['total'] == len(entries)
+    assert verifier.critical_errors == 1
 
 
 def all_dirs(d):

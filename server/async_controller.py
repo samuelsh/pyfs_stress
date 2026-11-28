@@ -14,7 +14,7 @@ from config import CTRL_MSG_PORT
 from logger import server_logger
 from server import helpers
 from server.collector import Collector
-from server.request_actions import request_action
+from server.request_actions import old_data_read, request_action
 from server.response_actions import involved, response_action
 
 MAX_DIR_SIZE = 128 * 1024
@@ -72,6 +72,7 @@ class Controller(object):
             self.config = test_config
             self._journal = test_config.get('_journal')
             self._strict = test_config.get('_strict', False)
+            self._verify_entries = test_config.get('_verify_entries')  # --verify: only re-read these files
             self.critical_errors = 0
             self.test_stats = {'total': 0, 'success': {
                 'total': 0,
@@ -158,8 +159,24 @@ class Controller(object):
     def outgoing_queue(self):
         return self._outgoing_message_queue
 
+    def _verify_jobs(self, entries):
+        """Re-read every file of an expected-state list once, then wait for all the results."""
+        for entry in entries:
+            while self._work_to_requeue:
+                yield self._work_to_requeue.pop()
+            yield Job({'action': 'read', 'data': old_data_read(entry)})
+        while not self.stop_event.is_set() and (self._work_to_requeue or any(self.client_workers.values())):
+            if self._work_to_requeue:
+                yield self._work_to_requeue.pop()
+            self._process_incoming_messages()
+            self._check_deadlines()
+            time.sleep(0.01)
+
     @property
     def get_next_job(self):
+        if self._verify_entries is not None:
+            yield from self._verify_jobs(self._verify_entries)
+            return
         while not self.stop_event.is_set():
             action = weighted_choice(self.file_operations)
             io_type = weighted_choice(self.io_types)
@@ -309,6 +326,13 @@ class Controller(object):
             self.logger.warning(f"Thread {self._server_thread.name} did not stop within {THREAD_JOIN_TIMEOUT}s")
         if self._journal:
             self._journal.close()
+            if self._verify_entries is None:
+                path = self._journal.path.replace('journal_', 'expected_state_')
+                entries = list(self._dir_tree.expected_state())
+                with open(path, 'w') as f:
+                    f.writelines(json.dumps(entry) + '\n' for entry in entries)
+                self.logger.info(f"Expected state of {len(entries)} files written to {path}; "
+                                 f"re-check with --verify {path}")
         self._check_read_coverage()
         checks = self._dir_tree.read_checks
         self.logger.info(
@@ -317,7 +341,8 @@ class Controller(object):
             f"{self.critical_errors} critical errors; successful reads: {checks['verified']} verified, "
             f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified; "
             f"{self._dir_tree.listed_names_checked} listed names checked; inode checked "
-            f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}")
+            f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}; "
+            f"{self._dir_tree.old_data_checked} reads of old data")
 
     def _check_read_coverage(self):
         """A run that verifies (almost) no data must not pass just because it found no corruption."""

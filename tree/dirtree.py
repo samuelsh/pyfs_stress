@@ -19,6 +19,7 @@ CONTENDED_OP_RATIO = 0.2
 HOT_FILES_PER_DIR = 4
 # Ops on removed names only get ENOENT; without pruning their share keeps growing in long runs
 PRUNE_ON_PICK = 0.5
+MAX_ARCHIVE = 100_000  # files of retired directories kept for re-reads, about 25 MB
 
 
 def name_hash(name):
@@ -46,6 +47,8 @@ class DirTree(object):
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         self.listed_names_checked = 0
         self.observed_checks = Counter()  # inode and size seen by operations, compared with the expected ones
+        self.archive = []  # (directory, name, expected content) of files in retired directories; they never change
+        self.old_data_checked = 0
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
         self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
         self._write_ids = itertools.count(1)
@@ -85,27 +88,44 @@ class DirTree(object):
         if d is not None and not d.ondisk:
             del d.parent.children[d.name]
 
-    def get_dir(self, path):
-        """The tracked directory at path, or None if it is unknown or retired."""
+    def get_dir(self, path, retired=False):
+        """The tracked directory at path, or None if it is unknown or (unless `retired`) retired."""
         d = self.root
         for name in filter(None, path.split('/')):
             d = d.children.get(name)
             if d is None:
                 return None
-        return None if d.retired else d
+        return None if d.retired and not retired else d
 
     def activate(self, d):
         d.ondisk = True
         self.active.append(d)
 
     def retire(self, d):
-        """Stop picking d and forget its files. It stays on disk and in its parent, so its subdirectories still
-        resolve."""
+        """Stop picking d and forget its files, archiving those whose content is known. It stays on disk and in its
+        parent, so its subdirectories still resolve."""
         d.retired = True
         self.active.remove(d)
+        for f in d._files:
+            if f.content_known:
+                self._archive((d, f.name, f.expected_content()))
         d.files_dict.clear()
         d._files.clear()
         d.hot = []
+
+    def _archive(self, entry):
+        if len(self.archive) < MAX_ARCHIVE:
+            self.archive.append(entry)
+        else:  # ponytail: random replacement keeps memory bounded; old files lose coverage in very long runs
+            self.archive[random.randrange(MAX_ARCHIVE)] = entry
+
+    def expected_state(self):
+        """Every file whose content is known exactly, as JSON lines for re-verification (--verify). Paths under a
+        directory with a rename or rmdir pending may still change, so those files are left out."""
+        known = [(d, f.name, f.expected_content()) for d in self.active for f in d._files if f.content_known]
+        for d, name, content in self.archive + known:
+            if not d.blocked:
+                yield dict(content, target=f'{d.path}/{name}', run_id=self.run_id)
 
     def get_random_dir(self):
         """A random active directory that may take new operations, or None."""
@@ -383,6 +403,16 @@ class File(object):
         """ondisk is exact: overlapping results may settle a hot file's existence wrongly, and a failed write or
         touch leaves it None (it may have created the file)."""
         return not self.contended and self.ondisk is not None
+
+    @property
+    def content_known(self):
+        """A later read must return exactly the last write: exclusive, idle, on disk, with verifiable data."""
+        return (not self.contended and self.ondisk is True and not self.busy and self.ns_quiet and self.verifiable
+                and not self.writes_in_flight() and self.data_pattern_len > 0)
+
+    def expected_content(self):
+        return {'write_id': self.write_id, 'offset': self.data_pattern_offset, 'chunk_size': self.data_pattern_len,
+                'hash': self.data_pattern_hash, 'size': self.size if self.size_known else None, 'ino': self.ino}
 
     @property
     def ns_quiet(self):

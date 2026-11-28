@@ -460,8 +460,15 @@ architecture review (Nov 28), not started.
       operation that sees them. First lab run (13:34): 11,561 operations,
       inode checked 2,746 times and size 3,921 times, 0 critical errors.
 - [ ] Hard links and symlinks, if wanted.
-- [ ] Re-read old data. Only ~10 directories are active and a directory is
-      never checked again after 10,000 touches, so data written long ago is
-      never re-read. Add slow background re-reads of retired directories.
-- [ ] Re-verify after failover: record results in the journal (see M5) so
-      everything written can be re-checked after a node failover or upgrade.
+- [x] Re-read old data. Only ~10 directories are active and a directory is
+      never checked again after 10,000 touches, so data written long ago was
+      never re-read. On retirement, files whose content is known (exclusive,
+      idle, on disk, verifiable) are archived with their data stamp, inode
+      and size (up to `MAX_ARCHIVE`, 100,000, then random replacement), and
+      10% of reads re-read one. Such a read holds the retired directory's
+      chain so ancestor renames wait for it; any failure is critical.
+- [x] Re-verify after failover. Instead of replaying the journal, the
+      controller writes `expected_state_<ts>.jsonl` at the end of a run
+      (archived plus active files with known content, minus those under a
+      draining rename). `--verify FILE` reads each listed file once through
+      the clients and exits; tested end to end with a corrupted file.
