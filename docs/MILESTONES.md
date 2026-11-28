@@ -148,7 +148,7 @@ exit codes in every run. Findings and fixes:
       recomputed verifiability from overlaps only, so a truncate of a file
       renamed while a write was in flight marked it verifiable. Truncate
       keeps the recorded range and now inherits the dispatch-time state.
-- [ ] **Investigate truncates that report success but do not take effect.**
+- [x] **Investigate truncates that report success but do not take effect.**
       Run 7: two `ftruncate` + `fsync` calls returned success, yet the
       server kept the old size and mtime (checked afterwards from a fresh
       mount). One of them targeted a name that had been renamed away and
@@ -156,6 +156,16 @@ exit codes in every run. Findings and fixes:
       resolved to the old inode despite `lookupcache=none`. A plain
       two-mount truncate/rename sequence does not reproduce it. Results now
       carry the inode, observed size and mount to pin this down.
+      **Closed: not seen since.** `tools/find_lost_truncates.py` over all
+      30 archived lab runs (about 15,000 truncates) found none. It flagged
+      one in the 18:47 run: on a hot file, a write through the same mount
+      finished with the 35 s truncate and was logged just before it; the
+      next read found that write's stamp at the old end of file, so the
+      write landed after the truncate and restored the size. The analyzer
+      now skips a truncate that any write of the inode overlapped, in
+      either log order. Run 7's case on a recreated name fits a truncate
+      that opened the old inode before the rename, as in the 16:12 size
+      mismatch (M6).
 - [x] **Client write truncated concurrent creators.** `write` opened a
       missing file with `w+b` after an existence check, so two writers
       creating the same file could wipe each other's data. Now
@@ -260,8 +270,9 @@ files.
       verified. Lock contention and `ESTALE` now only come from hot files.
       Client DEBUG logs fetched (15 MB); the controller's `client_debug.log`
       held only warnings.
-- [ ] Watch the "truncate reported success but did not take effect" finding
+- [x] Watch the "truncate reported success but did not take effect" finding
       on longer runs: not seen in the first run with exclusion (run 7 had 2).
+      Closed with the M2 item.
 - [ ] `min_verified_read_ratio` stays 0.05 globally: `workload1` is 55%
       touch and 5% reads, so most of its reads are of never-written files.
       For `iops_rw` on the lab cluster, 0.25 in `server/config.json` leaves 2x margin.

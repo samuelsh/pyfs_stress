@@ -33,15 +33,27 @@ def parse(path):
 
 
 def find_lost_truncates(ops):
+    """A write of the inode that overlapped the truncate may have landed after it and restored the size, so such a
+    truncate is not judged, whether the write was logged before or after it."""
     pending = {}  # ino -> last truncate of that inode
+    write_end = {}  # ino -> latest end of a write of that inode
     for op in ops:
         ino = op['data']['ino']
         if op['action'] == 'truncate':
-            pending[ino] = op
+            if ino not in write_end or write_end[ino] < op['start']:
+                pending[ino] = op
+            else:
+                pending.pop(ino, None)
             continue
+        if op['action'] == 'write':
+            write_end[ino] = max(write_end.get(ino, op['end']), op['end'])
         prev = pending.get(ino)
-        if prev is None or op['start'] <= prev['end']:
-            continue  # overlapped the truncate, may have looked before it ran
+        if prev is None:
+            continue
+        if op['start'] <= prev['end']:  # overlapped the truncate, may have looked before it ran
+            if op['action'] == 'write':
+                del pending[ino]
+            continue
         del pending[ino]
         before, wanted, seen = prev['data']['seen_size'], prev['data']['size'], op['data']['seen_size']
         if wanted != before and seen == before:
