@@ -440,7 +440,10 @@ architecture review (Nov 28), not started.
       result there were all sent in the last 38 s.
       Shutdown now processes results that already arrived, then counts the
       jobs still without one in the run summary and logs the 10 oldest with
-      their age, so a recurrence shows which side hangs.
+      their age, so a recurrence shows which side hangs. Lab (17:30,
+      `logs/run28` holds the 16:19 run): 8,837 operations, 0 critical
+      errors, 128 jobs without a result (every worker's 4-job queue), the
+      oldest sent 27 s before the end. Nothing hung.
 - [x] **False hash mismatch: a mutation in flight follows the inode through
       renames (lab, 10:17).** A truncate on a hot file took 88 s. While
       it ran, the file was renamed and then moved over another name; a
