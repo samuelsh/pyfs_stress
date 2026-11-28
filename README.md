@@ -51,6 +51,7 @@ Useful for anyone developing a new filesystem or testing an existing one.
 | `logger/`          | ZMQ PUB/SUB and console loggers                    |
 | `utils/`           | SSH, IP, shell, filesystem utilities                |
 | `io_tools/`        | Standalone I/O micro-benchmarks and stress scripts  |
+| `tools/`           | Standalone diagnostics (lost truncates, rename atomicity) |
 | `workloads/`       | JSON workload profiles                              |
 | `tests/`           | Pytest test suite                                   |
 
@@ -122,6 +123,11 @@ Verification assumes every mount sees the same namespace. With the NFS lookup ca
 deleted file for up to `acdirmax` seconds and report false corruption or false `ENOENT`. The
 default `none` is stricter than what customers usually run; use the cache only when that is what
 you are testing.
+
+A rename over a file that is open on the renaming client is not atomic on Linux NFS clients: the client
+first renames the target to `.nfsXXXX`, so other mounts can briefly get `ENOENT` for the name. Such errors
+are not counted when a rename over the name was in flight. `tools/rename_atomicity.py MOUNT_A MOUNT_B
+--hold` shows the window on any two mounts.
 
 ### Exit codes
 

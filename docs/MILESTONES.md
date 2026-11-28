@@ -398,7 +398,7 @@ architecture review (Nov 28), not started.
       existing directory, and the limit only counted created ones), so
       nothing nested and `rmdir` never found an empty directory. The
       controller now processes results whenever it cannot build a job.
-- [ ] **Possible rename atomicity violation (lab, 10:09:52).** On a hot
+- [x] **Possible rename atomicity violation (lab, 10:09:52).** On a hot
       file, `rename_exist` of another file onto it through VIP .3 and a
       `rename` of it through VIP .4 ran at the same moment (both finished
       at 52.372); the `rename` got `ENOENT`. POSIX: when the target exists
@@ -408,6 +408,23 @@ architecture review (Nov 28), not started.
       0.8 s later, after the jobs beneath drained). Try to reproduce with
       two mounts: loop a cross-directory rename-over onto a name while
       renaming that name away and back.
+      **Resolved: Linux NFS client behavior, not the cluster.**
+      `tools/rename_atomicity.py` does exactly that through VIPs .3 and .4.
+      Idle cluster, 300 s: 33,000 renames, 0 failures. With `--hold` (a
+      third process keeps opening the target through the rename-over
+      mount), 120 s: 165 `ENOENT`s on the away-and-back side, 137
+      `ETXTBSY` on the rename-over side, `.nfsXXXX` files left in `dst/`.
+      The client replaces a target that is open on it in two RPCs (rename
+      it to `.nfsXXXX`, then rename over the freed name), so other mounts
+      can miss the name in between. Hot files are open on the client all
+      the time. The 15:59 run hit it again, 2 s in: a `read` got `ENOENT`
+      while a cross-directory `rename_exist` onto the file was in flight.
+      `ENOENT` on a name is no longer critical when a rename over it was
+      in flight or dispatched since. `ETXTBSY` on `rename_exist` would
+      still be reported; not seen in stress runs so far. A forced unmount
+      also kills in-flight calls on every mount sharing the NFS client
+      (same server address, export and options), which surfaced as errno
+      512 (`ERESTARTSYS`) when the reproducer overlapped a run's cleanup.
 - [x] Draining stall. In the 10:17 lab run, 129 of 2,518 jobs never
       returned; some had run for the whole 3 minutes. Every top-level
       directory had one beneath it, so the first directory picked stayed

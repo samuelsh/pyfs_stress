@@ -417,9 +417,11 @@ def _check_enoent(logger, incoming_message, dir_tree, request):
         return False
     if f is None:
         return False
-    if request.get('verify_exists') and f.ns_gen == request['ns_gen']:
+    # A rename over an open file is not atomic on Linux NFS clients: the target is silly-renamed first, so other
+    # mounts can briefly miss the name (tools/rename_atomicity.py --hold)
+    if request.get('verify_exists') and f.ns_gen == request['ns_gen'] and not _handles_raced(dir_tree, request):
         logger.error(f"Result Verify FAILED: {action} got ENOENT on {request['target']}, "
-                     f"which is on disk and was not deleted or renamed. Invalidating")
+                     f"which is on disk and was not deleted, renamed or renamed over. Invalidating")
         f.ondisk = False
         return True
     logger.debug(f"Result verify OK: {request['target']} was not expected on disk")

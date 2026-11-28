@@ -318,6 +318,14 @@ def test_enoent_after_dispatched_delete_is_benign(h):
     assert h.complete(stat_work, msg) is False
 
 
+def test_enoent_racing_a_rename_over_the_name_is_benign(h):
+    work = h.dispatch('stat')
+    [f] = [f for f in h.only_dir()._files if work['data']['target'].endswith('/' + f.name)]
+    request_actions._record_handles({}, f, replaces=True)  # what a rename_exist onto it records
+    os.remove(h.path_of(work['data']['target']))  # the moment the client has silly-renamed the target
+    assert h.complete(work, h.execute(work)) is False
+
+
 def test_request_after_dispatched_delete_does_not_expect_file(h):
     h.dispatch('delete')
     assert h.dispatch('stat')['data']['verify_exists'] is False
