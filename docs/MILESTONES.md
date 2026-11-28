@@ -457,7 +457,8 @@ architecture review (Nov 28), not started.
       may see attributes cached up to `acregmax`, while operations that
       open the file get fresh ones (close-to-open). Values left unknown
       (failed mutation, hot source of a rename) are learned from the next
-      operation that sees them.
+      operation that sees them. First lab run (13:34): 11,561 operations,
+      inode checked 2,746 times and size 3,921 times, 0 critical errors.
 - [ ] Hard links and symlinks, if wanted.
 - [ ] Re-read old data. Only ~10 directories are active and a directory is
       never checked again after 10,000 touches, so data written long ago is
