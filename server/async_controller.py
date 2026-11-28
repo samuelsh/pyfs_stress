@@ -129,6 +129,7 @@ class Controller(object):
             self.max_jobs_per_worker = test_config.get('max_jobs_per_worker', MAX_JOBS_PER_WORKER)
             self.min_verified_read_ratio = test_config.get('min_verified_read_ratio', MIN_VERIFIED_READ_RATIO)
             dir_tree.contended_op_ratio = test_config.get('contended_op_ratio', dir_tree.contended_op_ratio)
+            dir_tree.name_cache_s = test_config.get('name_cache_s', 0)
             self.job_deadline = test_config.get('job_deadline_s', JOB_DEADLINE_S)
             self._clock = time.monotonic
             self._next_deadline_check = 0

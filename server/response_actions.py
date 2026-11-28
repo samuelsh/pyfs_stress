@@ -10,6 +10,7 @@ import posixpath
 import uuid
 
 from config import error_codes, MAX_FILES_PER_DIR
+from tree import dirtree
 from tree.dirtree import EMPTY_HASH
 
 __author__ = "samuels"
@@ -86,6 +87,7 @@ def response_action(logger, incoming_message, dir_tree, request):
         if parent is not None:
             parent.child_ops -= 1
             parent.child_ops_done = dir_tree.seq
+            parent.child_changed_at = dirtree.clock()
     if action == 'list':
         listed_dir = dir_tree.get_dir(request['target'])
         if listed_dir is not None:
@@ -160,6 +162,8 @@ def touch_success(logger, incoming_message, dir_tree, request):
     if not _same_incarnation(f, request):
         logger.debug(f"Touch of {request['target']} raced a delete/rename, existence unknown")
         return False
+    if not f.ondisk:
+        f.name_changed_at = dirtree.clock()
     f.ondisk = True
     f.size = max(f.size, 1)  # touch writes one byte
     f.creation_time = _message_time(incoming_message)
@@ -174,16 +178,18 @@ def touch_success(logger, incoming_message, dir_tree, request):
 def list_success(logger, incoming_message, dir_tree, request):
     """Compare the listed names with every tracked file whose existence is known and that had no job in flight
     while the list could have run, and the listed subdirectories with the tracked ones unless one was created,
-    renamed or removed meanwhile. '.nfs*' are NFS silly renames of open files."""
+    renamed or removed meanwhile. '.nfs*' are NFS silly renames of open files. With a lookup cache the listing may
+    be up to name_cache_s old, so names changed within that window before it are not judged either."""
     d = dir_tree.get_dir(request['target'])
     if d is None:
         return False
+    cutoff = request['listed_at'] - dir_tree.name_cache_s if dir_tree.name_cache_s else float('inf')
     listed = {n for n in incoming_message['data']['names'] if not n.startswith('.nfs')}
     missing, unexpected = [], []
     for f in d._files:
         present = f.name in listed
         listed.discard(f.name)
-        if not f.existence_known or f.busy or f.last_active > request['seq']:
+        if not f.existence_known or f.busy or f.last_active > request['seq'] or f.name_changed_at > cutoff:
             continue
         dir_tree.listed_names_checked += 1
         if f.ondisk and not present:
@@ -191,7 +197,7 @@ def list_success(logger, incoming_message, dir_tree, request):
         elif present and not f.ondisk:
             unexpected.append(f.name)
     unexpected += sorted(listed - d.unsure_names - d.renaming_to)  # never tracked here, or pruned once removed
-    if not d.child_ops and d.child_ops_done <= request['seq']:
+    if not d.child_ops and d.child_ops_done <= request['seq'] and d.child_changed_at <= cutoff:
         expected_dirs = {name for name, c in d.children.items() if c.ondisk}
         listed_dirs = set(incoming_message['data']['dirs'])
         dir_tree.listed_names_checked += len(expected_dirs | listed_dirs)
@@ -240,10 +246,14 @@ def write_success(logger, incoming_message, dir_tree, request):
     if not _same_incarnation(wfile, request):
         logger.debug(f"Write to {request['target']} raced a delete/rename, data unknown")
         wfile.end_write(False)
+        if request.get('unsure') and not wfile.ondisk:  # created the name, or wrote the inode it had before
+            wfile.ondisk, wfile.name_changed_at = None, dirtree.clock()
         return False
     data = incoming_message['data']
     write_time = _message_time(incoming_message)
     # Write creates the file when it does not exist yet, e.g. when it arrives before touch
+    if not wfile.ondisk:
+        wfile.name_changed_at = dirtree.clock()
     wfile.ondisk = True
     if wfile.creation_time is None:
         wfile.creation_time = write_time
@@ -299,6 +309,8 @@ def rename_success(logger, incoming_message, dir_tree, request):
     new_file.verifiable = bool(request.get('verify_data')) and rfile.write_gen == request['wgen']
     if rfile.writes_in_flight():
         new_file.renamed_from = rfile
+    if dir_tree.name_cache_s:
+        rfile.renamed_to = new_file
     if rfile.contended:  # overlapping results may have settled its inode and size wrongly
         new_file.ino, new_file.size_known = None, False
     logger.debug(f"File {request['target']} is renamed to {new_file.name}")
@@ -317,6 +329,8 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
         return False
     if src_file is not None and src_file.writes_in_flight():
         dst_file.renamed_from = src_file
+    if src_file is not None and dir_tree.name_cache_s:
+        src_file.renamed_to = dst_file
     if not _same_incarnation(dst_file, request, prefix='dst_'):
         dst_file.end_write(False)
         return False
@@ -453,6 +467,7 @@ def handle_failure(logger, incoming_message, dir_tree, request):
         _, f = _lookup(dir_tree, request['target'])
         if f is not None and not f.ondisk:
             f.ondisk, f.size_known = None, False  # it may have created the file before failing
+            f.name_changed_at = dirtree.clock()
     if code in BENIGN_ERRORS.get(action, set()):
         return False
     if action == 'rmdir' and code in (errno.ENOTEMPTY, errno.EEXIST):  # POSIX allows either
@@ -469,4 +484,6 @@ def handle_failure(logger, incoming_message, dir_tree, request):
         return generic_error_handler(logger, incoming_message)
     if code == errno.ENOENT and action != 'mkdir':
         return _check_enoent(logger, incoming_message, dir_tree, request)
+    if code == errno.ENOENT and request.get('parent_unsure'):
+        return False
     return generic_error_handler(logger, incoming_message)

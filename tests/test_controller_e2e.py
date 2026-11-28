@@ -144,8 +144,9 @@ def test_server_thread_forwards_every_message_and_stops():
     context.term()
 
 
-@pytest.mark.parametrize("contended_op_ratio", [0, 0.5])
-def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkeypatch, contended_op_ratio):
+@pytest.mark.parametrize("contended_op_ratio, name_cache_s", [(0, 0), (0.5, 0), (0, 0.05)])
+def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkeypatch, contended_op_ratio,
+                                                                 name_cache_s):
     overlapped = []
 
     def checked_involved(dir_tree, request):
@@ -159,7 +160,8 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     # directories retire and new, empty ones get created, so some rmdir can succeed
     monkeypatch.setattr(server_responses, 'MAX_FILES_PER_DIR', 40)
     controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=4, strict=False,
-                                                                        contended_op_ratio=contended_op_ratio)
+                                                                        contended_op_ratio=contended_op_ratio,
+                                                                        name_cache_s=name_cache_s)
     try:
         stats = controller.test_stats
         assert wait_for(lambda: stats['success']['read'] > 50 and stats['success']['rename_dir']
@@ -172,6 +174,7 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     assert not controller._server_thread.is_alive()
     assert controller.test_stats['total'] > 200
     assert controller.critical_errors == 0
+    assert controller.dir_tree.name_cache_s == name_cache_s
     checks = controller.dir_tree.read_checks
     assert checks['verified'] > 0
     assert sum(checks.values()) == controller.test_stats['success']['read']

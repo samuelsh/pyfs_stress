@@ -90,9 +90,9 @@ def get_args():
     parser.add_argument('--duration', type=int, default=None,
                         help="Stop the run after this many seconds (default: run until stopped)")
     parser.add_argument('--lookupcache', type=str, default='none', choices=['none', 'pos', 'all'],
-                        help="NFS lookup cache mode (default: %(default)s). Verification assumes all mounts see the "
-                             "same namespace; with the cache enabled a mount can resolve a name to a renamed/deleted "
-                             "file for up to acdirmax seconds and report false corruption")
+                        help="NFS lookup cache mode (default: %(default)s). With the cache enabled a mount can resolve "
+                             "a name to a renamed/deleted file for up to acdirmax seconds, so names changed within "
+                             "that window are not checked, nor the data of files renamed within it")
     parser.add_argument('--mount_options', type=str, default='',
                         help="Extra comma separated NFS mount options for clients")
     parser.add_argument('--verify', type=str, metavar='EXPECTED_STATE',
@@ -102,6 +102,15 @@ def get_args():
     args = parser.parse_args()
     args.mount_options = ','.join(filter(None, ['lookupcache=' + args.lookupcache, args.mount_options]))
     return args
+
+
+def name_cache_s(mount_options):
+    """How long a client mounted with these NFS options may resolve a name as it was: acdirmax unless the lookup
+    cache is off. Later options override earlier ones, as for mount(8)."""
+    opts = dict((o.split('=', 1) + [''])[:2] for o in mount_options.split(',') if o)
+    if opts.get('lookupcache', 'all') == 'none' or 'noac' in opts:
+        return 0
+    return int(opts.get('acdirmax', opts.get('actimeo', 60)))
 
 
 def load_config():
@@ -325,6 +334,7 @@ def main():
     clients_list = args.clients
     logger.info("Loading Test Configuration")
     test_config = load_config()
+    test_config['name_cache_s'] = name_cache_s(args.mount_options)
     logger.info("Setting passwordless SSH connection")
     rsa_pub_key = ensure_ssh_key(SSH_PUB_KEY_PATH)
     priv_key_path = SSH_PUB_KEY_PATH.rsplit('.pub', 1)[0]

@@ -118,11 +118,12 @@ optional arguments:
   --verify              Re-read the files of an earlier run instead of running a workload
 ```
 
-Verification assumes every mount sees the same namespace. With the NFS lookup cache enabled
-(`--lookupcache pos` or `all`, the kernel default), a mount can resolve a name to a renamed or
-deleted file for up to `acdirmax` seconds and report false corruption or false `ENOENT`. The
-default `none` is stricter than what customers usually run; use the cache only when that is what
-you are testing.
+With the NFS lookup cache enabled (`--lookupcache pos` or `all`, the kernel default), a mount can
+resolve a name to a renamed or deleted file, or miss a new one, for up to `acdirmax` seconds (60 by
+default; taken from `acdirmax=`/`actimeo=` in `--mount_options`). Names changed within that window
+are then not checked (existence, listings, inode, size), and a write or truncate sent on such a
+name leaves both it and the file its old inode was renamed to unverified. The default `none` checks
+everything and is stricter than what customers usually run.
 
 A rename over a file that is open on the renaming client is not atomic on Linux NFS clients: the client
 first renames the target to `.nfsXXXX`, so other mounts can briefly get `ENOENT` for the name. Such errors

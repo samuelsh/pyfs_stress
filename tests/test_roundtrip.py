@@ -677,6 +677,113 @@ def test_touch_estale_without_removal_is_critical(tmp_path):
     assert harness.complete(touch, estale(harness.execute(touch))) is True
 
 
+# --- NFS lookup cache ---------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def cached(tmp_path, monkeypatch):
+    """plain, through mounts that may resolve a name as it was up to 60 s before (on a fake clock)."""
+    now = [1000.0]
+    monkeypatch.setattr(dirtree, 'clock', lambda: now[0])
+    harness = Harness(str(tmp_path))
+    harness.dir_tree.contended_op_ratio = 0
+    harness.dir_tree.name_cache_s = 60
+    harness.run('mkdir')
+    for _ in range(3):
+        harness.run('touch')
+    harness.wait = lambda: now.__setitem__(0, now[0] + 61)
+    harness.wait()  # the created names are settled
+    harness.run('write')
+    return harness
+
+
+def test_a_recently_changed_name_is_not_checked_until_the_cache_expires(cached, monkeypatch):
+    pin(cached, monkeypatch, file_names(cached)[0])
+    cached.run('delete')
+    cached.run('write')  # recreates the name, unless a stale entry sent it to the old inode
+    stat = cached.dispatch('stat')
+    assert not stat['data']['verify_exists'] and not stat['data']['exclusive']
+    os.remove(cached.path_of(stat['data']['target']))
+    assert cached.complete(stat, cached.execute(stat)) is False
+    stat = cached.dispatch('stat')
+    assert cached.complete(stat, estale(cached.execute(stat))) is False
+    open(cached.path_of(stat['data']['target']), 'w').close()
+    cached.wait()
+    assert cached.run('list')[2] is False, "the write may have created the name or not"
+    cached.run('write')
+    cached.wait()
+    stat = cached.dispatch('stat')
+    assert stat['data']['verify_exists'] and stat['data']['exclusive']
+    os.remove(cached.path_of(stat['data']['target']))
+    assert cached.complete(stat, cached.execute(stat)) is True
+
+
+def test_names_created_or_renamed_within_the_cache_window_are_not_checked(cached, monkeypatch):
+    pin(cached, monkeypatch, name_of(cached.run('touch')[0]))
+    assert cached.dispatch('stat')['data']['verify_exists'] is False
+    cached.wait()
+    assert cached.dispatch('stat')['data']['verify_exists'] is True
+    cached.run('rename_dir')
+    assert cached.dispatch('stat')['data']['verify_exists'] is False
+    assert cached.dispatch('list')['data']['verify_exists'] is False
+    d = cached.only_dir()
+    mkdir = mkdir_under(cached, monkeypatch, d)
+    path = cached.path_of(d.path)
+    os.rename(path, path + '.away')  # what a mount resolving the old name finds
+    msg = cached.execute(mkdir)
+    os.rename(path + '.away', path)
+    assert cached.complete(mkdir, msg) is False
+    os.mkdir(path + '/stray')
+    assert cached.run('list')[2] is False
+    cached.wait()
+    assert cached.run('list')[2] is True
+
+
+def test_a_write_through_a_stale_name_may_land_on_the_file_it_was_renamed_to(cached, monkeypatch):
+    [written] = [f.name for f in cached.only_dir()._files if f.data_pattern_len]
+    pin(cached, monkeypatch, written)
+    moved = cached.run('rename')[1]['data']['rename_dest']
+    cached.run('write')
+    pin(cached, monkeypatch, moved)
+    assert cached.dispatch('read')['data']['verify_data'] is False
+    cached.wait()
+    cached.run('write')
+    assert cached.dispatch('read')['data']['verify_data'] is True
+    pin(cached, monkeypatch, written)
+    assert cached.dispatch('read')['data']['verify_data'] is False, "the write may have missed the name it was sent to"
+
+
+def test_a_listing_does_not_judge_names_changed_within_the_cache_window(cached, monkeypatch):
+    _, msg, _ = cached.run('delete')
+    open(cached.path_of(msg['target']), 'w').close()  # what a stale listing may still show
+    monkeypatch.setattr(dirtree, 'PRUNE_ON_PICK', 1)
+    for _ in range(50):
+        cached.only_dir().get_random_file()
+    assert cached.run('list')[2] is False
+    cached.wait()
+    assert cached.run('list')[2] is True
+
+
+def test_a_file_whose_name_changed_within_the_cache_window_is_not_archived(cached):
+    [written] = [f for f in cached.only_dir()._files if f.data_pattern_len]
+    written.begin_replace()  # as a rename over it does, finishing a cache window later
+    cached.wait()
+    written.end_replace()
+    assert list(cached.dir_tree.expected_state()) == []
+    cached.dir_tree.retire(cached.only_dir())
+    assert cached.dir_tree.archive == []
+
+
+def test_old_data_is_not_read_under_a_recently_renamed_directory(cached, monkeypatch):
+    monkeypatch.setattr(request_actions, 'OLD_DATA_READ_RATIO', 1)
+    d = cached.only_dir()
+    cached.dir_tree.retire(d)
+    assert len(cached.dir_tree.archive) == 1
+    d.name_changed_at = dirtree.clock()  # as a rename of it or of an ancestor does
+    assert request_actions.read_request(logger, cached.dir_tree) is None
+    cached.wait()
+    assert cached.dispatch('read')['data']['old_data']
+
+
 def unlock_failed(msg):
     msg.update(result='failed', error_code=error_codes.UNLOCK_FAILED, error_message='Unlock was not granted')
     return msg

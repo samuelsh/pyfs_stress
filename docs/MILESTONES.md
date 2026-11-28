@@ -15,6 +15,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M4 Application (Redis) locking | Dropped |
 | M5 State hygiene, cleanup, reproducibility | Partially done |
 | M6 Metadata direction | Open |
+| M7 Hard links and symlinks | Planned |
 
 ---
 
@@ -368,10 +369,21 @@ architecture review (Nov 28), not started.
 - [x] `--lookupcache {none,pos,all}`, default `none`, documented as stricter
       than what customers run. `--mount_options` now only adds extra
       options.
-- [ ] With `--lookupcache pos/all`, name checks are still exact, so cache
-      windows report false `ENOENT` and corruption. Relax them (only check
-      a name after `acdirmax` has passed since it last changed) if
-      cache-enabled runs are wanted.
+- [x] With `--lookupcache pos/all`, name checks were still exact, so cache
+      windows would report false `ENOENT` and corruption. Now a name is
+      only checked once `acdirmax` (from the mount options, default 60 s)
+      has passed since it last changed: created by touch or write, a
+      delete, rename or rename-over of it started or finished, or a
+      directory above it renamed. Until then requests on it expect
+      nothing (existence, inode, size, data) and their results are
+      handled as racing a removal; listings skip such names, and
+      subdirectories while a child changed within the window; changed
+      names are not pruned, archived or re-read as old data. A write or
+      truncate on such a name may land on the inode the name had before,
+      so the files that inode was renamed to since stay unverifiable
+      until it finishes. New names need no wait: nothing looks them up
+      before they are tracked. Rename and delete resolve names on the
+      server, so their results still count.
 - [x] Directory tree instead of a flat list (Nov 28). Each `Directory` has a
       parent and `children` by name; its path is computed from the chain and
       targets are resolved by walking from the root, so renaming a directory
@@ -491,7 +503,7 @@ architecture review (Nov 28), not started.
       from is still pending. Rerun with both fixes (16:19, `logs/run27`
       holds the 16:12 run): 10,972 operations, inode checked 2,604 times
       and size 3,711, 0 critical errors.
-- [ ] Hard links and symlinks, if wanted.
+- Hard links and symlinks: moved to M7.
 - [x] Re-read old data. Only ~10 directories are active and a directory is
       never checked again after 10,000 touches, so data written long ago was
       never re-read. On retirement, files whose content is known (exclusive,
@@ -509,3 +521,18 @@ architecture review (Nov 28), not started.
       old-data reads). `--verify` on it after the remount: 730 reads in
       1.3 s, inode checked 680 times and size 720, 0 critical errors. Not
       yet run across a real node failover.
+
+## M7 -- Hard links and symlinks (planned)
+
+Moved out of M6. The model assumes one name per inode; both need it to
+change.
+
+- [ ] Hard links. A `link` action adds a second name for a tracked inode.
+      Data, inode and size are then shared state: a write through one name
+      must be expected through every other, and a delete only removes the
+      inode with its last name (link count reported by `stat` and
+      checked). Renames and rename-overs of either name keep the others.
+- [ ] Symlinks. A `symlink` action creates a link to a tracked file or
+      directory (relative and absolute); `readlink` must return the target
+      as written, and operations through it follow the target, including
+      dangling links after the target is removed or renamed.

@@ -9,6 +9,7 @@ they are contended (hot). For all other files the snapshot is exact; the race fi
 """
 import random
 
+from tree import dirtree
 from utils import shell_utils
 
 __author__ = "samuels"
@@ -49,13 +50,16 @@ def _record_handles(data, f, prefix='', replaces=False):
     data[prefix + 'hgen'] = f.handle_gen
 
 
-def _expect_file(data, f, removes=False):
-    """Record whether f must exist when the request runs. Call before any other bookkeeping on f."""
-    data['verify_exists'] = f.ondisk and f.ns_quiet
-    data['ns_quiet'] = f.ns_quiet
-    data['handles_quiet'] = f.handles_quiet
+def _expect_file(data, f, removes=False, unsure=False):
+    """Record whether f must exist when the request runs. Call before any other bookkeeping on f. An `unsure` name
+    (DirTree.unsure_name) may resolve to another inode or to nothing: no expectations, and its result is handled as
+    if a removal were in flight."""
+    data['unsure'] = unsure
+    data['verify_exists'] = f.ondisk and f.ns_quiet and not unsure
+    data['ns_quiet'] = f.ns_quiet and not unsure
+    data['handles_quiet'] = f.handles_quiet and not unsure
     # Nothing else touches an exclusive file while the request runs, so the inode and size it sees must match
-    data['exclusive'] = bool(f.ondisk) and f.ns_quiet and not f.contended and not f.writes_in_flight()
+    data['exclusive'] = bool(data['verify_exists']) and not f.contended and not f.writes_in_flight()
     data['expect_ino'] = f.ino if data['exclusive'] else None
     data['expect_size'] = f.size if data['exclusive'] and f.size_known else None
     if removes:
@@ -69,7 +73,7 @@ def mkdir_request(logger, dir_tree, **kwargs):
     if new_dir is None:
         return None
     new_dir.parent.child_ops += 1
-    return {'target': new_dir.path}
+    return {'target': new_dir.path, 'parent_unsure': dir_tree.unsure_name(new_dir.parent)}
 
 
 def list_request(logger, dir_tree, **kwargs):
@@ -78,8 +82,9 @@ def list_request(logger, dir_tree, **kwargs):
     if not rdir:
         return None
     data['target'] = rdir.path
-    data['verify_exists'] = rdir.ondisk
+    data['verify_exists'] = rdir.ondisk and not dir_tree.unsure_name(rdir)
     data['seq'] = dir_tree.seq  # names of files active since are not judged
+    data['listed_at'] = dirtree.clock()  # nor, with a lookup cache, names changed within name_cache_s before
     rdir.listing += 1
     return data
 
@@ -96,7 +101,7 @@ def delete_request(logger, dir_tree, **kwargs):
     target = f'{rdir.path}/{fname}'
     uuid = file_to_delete.uuid
     file_to_delete.tid += 1
-    _expect_file(data, file_to_delete, removes=True)
+    _expect_file(data, file_to_delete, removes=True, unsure=dir_tree.unsure_name(rdir, file_to_delete))
     data['tid'] = file_to_delete.tid
     data['target'] = target
     data['uuid'] = uuid
@@ -111,7 +116,7 @@ def touch_request(logger, dir_tree, **kwargs):
     fname = rdir.touch()
     target = f'{rdir.path}/{fname}'
     data['target'] = target
-    data['verify_exists'] = rdir.ondisk
+    data['verify_exists'] = rdir.ondisk and not dir_tree.unsure_name(rdir)
     _record_incarnation(data, rdir.get_file_by_name(fname))
     return data
 
@@ -128,7 +133,7 @@ def stat_request(logger, dir_tree, **kwargs):
     target = f'{rdir.path}/{fname}'
     uuid = rfile.uuid
     rfile.tid += 1
-    _expect_file(data, rfile)
+    _expect_file(data, rfile, unsure=dir_tree.unsure_name(rdir, rfile))
     data['tid'] = rfile.tid
     data['target'] = target
     data['uuid'] = uuid
@@ -146,7 +151,7 @@ def old_data_read(entry):
 def read_request(logger, dir_tree, **kwargs):
     if dir_tree.archive and random.random() < OLD_DATA_READ_RATIO:
         d, name, content = random.choice(dir_tree.archive)
-        if d.blocked:  # an ancestor is draining for a rename or rmdir
+        if d.blocked or dir_tree.unsure_name(d):  # an ancestor is draining, or was renamed within name_cache_s
             return None
         return old_data_read(dict(content, target=f'{d.path}/{name}', run_id=dir_tree.run_id))
     data = {}
@@ -159,7 +164,8 @@ def read_request(logger, dir_tree, **kwargs):
     fname = rfile.name
     target = f'{rdir.path}/{fname}'
     rfile.tid += 1
-    _expect_file(data, rfile)
+    unsure = dir_tree.unsure_name(rdir, rfile)
+    _expect_file(data, rfile, unsure=unsure)
     data['tid'] = rfile.tid
     data['target'] = target
     data['run_id'] = dir_tree.run_id
@@ -168,7 +174,7 @@ def read_request(logger, dir_tree, **kwargs):
     data['hash'] = rfile.data_pattern_hash
     data['offset'] = rfile.data_pattern_offset
     data['uuid'] = rfile.uuid
-    data['verify_data'] = rfile.verifiable
+    data['verify_data'] = rfile.verifiable and not unsure
     data['wgen'] = rfile.write_gen
     return data
 
@@ -184,7 +190,10 @@ def write_request(logger, dir_tree, **kwargs):
     fname = wfile.name
     target = f'{wdir.path}/{fname}'
     wfile.tid += 1
-    _expect_file(data, wfile)
+    unsure = dir_tree.unsure_name(wdir, wfile)
+    _expect_file(data, wfile, unsure=unsure)
+    if unsure:
+        dir_tree.stale_mutation(wfile)
     wfile.begin_write()
     data['tid'] = wfile.tid
     data['target'] = target
@@ -209,7 +218,7 @@ def rename_request(logger, dir_tree, **kwargs):
     target = f'{rdir.path}/{fname}'
     uuid = file_to_rename.uuid
     file_to_rename.tid += 1
-    _snapshot_rename_source(data, file_to_rename)
+    _snapshot_rename_source(data, file_to_rename, dir_tree.unsure_name(rdir, file_to_rename))
     data['tid'] = file_to_rename.tid
     data['target'] = target
     data['uuid'] = uuid
@@ -218,12 +227,12 @@ def rename_request(logger, dir_tree, **kwargs):
     return data
 
 
-def _snapshot_rename_source(data, src):
+def _snapshot_rename_source(data, src, unsure):
     """The renamed content is known only if the source was quiet at dispatch. 'wgen' is taken after the removal
     is recorded, so any write to the old name dispatched later invalidates it."""
     data['verify_data'] = src.verifiable and src.ns_quiet
     data['src_state'] = src.data_state()
-    _expect_file(data, src, removes=True)
+    _expect_file(data, src, removes=True, unsure=unsure)
     data['wgen'] = src.write_gen
 
 
@@ -243,9 +252,11 @@ def rename_exist_request(logger, dir_tree, **kwargs):
     data['rename_dest'] = f'{rdir_dst.path}/{dst_fname}'
     uuid = src_file_to_rename.uuid
     src_file_to_rename.tid += 1
-    _snapshot_rename_source(data, src_file_to_rename)
+    # a destination directory created or renamed within name_cache_s may not resolve either
+    _snapshot_rename_source(data, src_file_to_rename,
+                            dir_tree.unsure_name(rdir_src, src_file_to_rename) or dir_tree.unsure_name(rdir_dst))
     data['dst_ns_gen'] = dst_file.ns_gen
-    data['dst_ns_quiet'] = dst_file.ns_quiet
+    data['dst_ns_quiet'] = dst_file.ns_quiet  # the server resolves both names, so a stale cache cannot misdirect it
     _record_handles(data, dst_file, prefix='dst_', replaces=True)
     dst_file.begin_write()
     data['tid'] = src_file_to_rename.tid
@@ -261,7 +272,7 @@ def rename_dir_request(logger, dir_tree, **kwargs):
         return None
     rdir.parent.child_ops += 1
     return {'target': rdir.path, 'new_name': shell_utils.StringUtils.get_random_string_nospec(64),
-            'verify_exists': rdir.ondisk}
+            'verify_exists': rdir.ondisk and not dir_tree.unsure_name(rdir)}
 
 
 def rmdir_request(logger, dir_tree, **kwargs):
@@ -269,7 +280,8 @@ def rmdir_request(logger, dir_tree, **kwargs):
     if not rdir:
         return None
     rdir.parent.child_ops += 1
-    return {'target': rdir.path, 'verify_exists': rdir.ondisk, 'verify_empty': rdir.known_empty,
+    return {'target': rdir.path, 'verify_exists': rdir.ondisk and not dir_tree.unsure_name(rdir),
+            'verify_empty': rdir.known_empty,
             'verify_nonempty': rdir.known_nonempty}
 
 
@@ -285,7 +297,10 @@ def truncate_request(logger, dir_tree, **kwargs):
     target = f'{tdir.path}/{fname}'
     uuid = file_to_truncate.uuid
     file_to_truncate.tid += 1
-    _expect_file(data, file_to_truncate)
+    unsure = dir_tree.unsure_name(tdir, file_to_truncate)
+    _expect_file(data, file_to_truncate, unsure=unsure)
+    if unsure:
+        dir_tree.stale_mutation(file_to_truncate)
     # Truncate keeps the recorded range, so it can't make unknown data known
     data['verify_data'] = file_to_truncate.verifiable
     file_to_truncate.begin_write()

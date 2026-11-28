@@ -40,6 +40,12 @@ class TestGetArgs:
                                          '--mount_options', 'actimeo=0'])
         assert get_args().mount_options == 'lookupcache=all,actimeo=0'
 
+    def test_name_cache_window_follows_the_mount_options(self):
+        assert fileops_server.name_cache_s('lookupcache=none,acdirmax=30') == 0
+        assert fileops_server.name_cache_s('lookupcache=all') == 60
+        assert fileops_server.name_cache_s('lookupcache=pos,actimeo=5,acdirmax=20') == 20
+        assert fileops_server.name_cache_s('lookupcache=all,noac') == 0
+
     def test_duration_is_int(self, monkeypatch):
         monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c', '--duration', '300'])
         assert get_args().duration == 300
