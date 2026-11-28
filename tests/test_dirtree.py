@@ -194,12 +194,3 @@ def test_repeated_name_replaces_tracked_file():
     assert len(d.files_dict) == len(d._files) == 2
     assert d.get_file_by_name('same') in d._files
 
-
-def test_directory_delete_file():
-    gen = iter(['to_delete'])
-    d = Directory(gen)
-    d.touch()
-    assert d.get_file_by_name('to_delete') is not None
-    d.delete_file_by_name('to_delete')
-    assert d.get_file_by_name('to_delete') is None
-

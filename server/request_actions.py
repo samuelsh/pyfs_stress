@@ -70,6 +70,8 @@ def list_request(logger, dir_tree, **kwargs):
         return None
     data['target'] = rdir.path
     data['verify_exists'] = rdir.ondisk
+    data['seq'] = dir_tree.seq  # names of files active since are not judged
+    rdir.listing += 1
     return data
 
 
@@ -190,6 +192,7 @@ def rename_request(logger, dir_tree, **kwargs):
     data['target'] = target
     data['uuid'] = uuid
     data['rename_dest'] = shell_utils.StringUtils.get_random_string_nospec(64)
+    rdir.renaming_to.add(data['rename_dest'])
     return data
 
 

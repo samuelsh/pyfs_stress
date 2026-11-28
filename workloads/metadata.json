@@ -5,10 +5,10 @@
   },
     "file_ops": {
        "mkdir": 5,
-        "list": 0,
+        "list": 3,
         "delete": 10,
         "touch": 30,
-        "stat": 28,
+        "stat": 25,
         "read": 0,
         "rename": 10,
         "rename_exist": 10,

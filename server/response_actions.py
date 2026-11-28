@@ -77,6 +77,14 @@ def response_action(logger, incoming_message, dir_tree, request):
         locked_dir.locked = False
     if action == 'mkdir':
         dir_tree.mkdir_finished(request['target'])
+    if action == 'list':
+        listed_dir = dir_tree.get_dir(request['target'])
+        if listed_dir is not None:
+            listed_dir.listing -= 1
+    if action == 'rename':
+        renamed_in = dir_tree.get_dir(posixpath.dirname(request['target']))
+        if renamed_in is not None:
+            renamed_in.renaming_to.discard(request['rename_dest'])
     if action in REMOVING_ACTIONS:
         _, source = _lookup(dir_tree, request['target'])
         if source is not None:
@@ -123,7 +131,29 @@ def touch_success(logger, incoming_message, dir_tree, request):
 
 
 def list_success(logger, incoming_message, dir_tree, request):
-    return False
+    """Compare the listed names with every tracked file whose existence is known and that had no job in flight
+    while the list could have run. Subdirectories are not listed; '.nfs*' are NFS silly renames of open files."""
+    d = dir_tree.get_dir(request['target'])
+    if d is None:
+        return False
+    listed = {n for n in incoming_message['data']['names'] if not n.startswith('.nfs')}
+    missing, unexpected = [], []
+    for f in d._files:
+        present = f.name in listed
+        listed.discard(f.name)
+        if not f.existence_known or f.busy or f.last_active > request['seq']:
+            continue
+        dir_tree.listed_names_checked += 1
+        if f.ondisk and not present:
+            missing.append(f.name)
+        elif present and not f.ondisk:
+            unexpected.append(f.name)
+    unexpected += sorted(listed - d.unsure_names - d.renaming_to)  # never tracked here, or pruned once removed
+    if not missing and not unexpected:
+        return False
+    logger.error(f"Listing of {request['target']} (mount {incoming_message.get('mount_point')}) differs: "
+                 f"{len(missing)} missing, e.g. {missing[:3]}; {len(unexpected)} unexpected, e.g. {unexpected[:3]}")
+    return True
 
 
 def stat_success(logger, incoming_message, dir_tree, request):
@@ -210,6 +240,7 @@ def rename_success(logger, incoming_message, dir_tree, request):
         return False
     new_file = rename_dir.rename_file(rfile.name, incoming_message['data']['rename_dest'], request['src_state'])
     new_file.ondisk = True
+    new_file.last_active = dir_tree.seq  # a list in flight may have run before the rename
     new_file.creation_time = _message_time(incoming_message)
     # Content is unchanged by rename, unless a write to the old name was in flight at dispatch or dispatched since
     new_file.verifiable = bool(request.get('verify_data')) and rfile.write_gen == request['wgen']
@@ -357,6 +388,10 @@ def handle_failure(logger, incoming_message, dir_tree, request):
     action = incoming_message['action']
     code = incoming_message['error_code']
     _settle_failed_mutation(action, dir_tree, request)
+    if action in ('touch', 'write'):
+        _, f = _lookup(dir_tree, request['target'])
+        if f is not None and not f.ondisk:
+            f.ondisk = None  # it may have created the file before failing
     if code in BENIGN_ERRORS.get(action, set()):
         return False
     if action == 'rmdir' and code in (errno.ENOTEMPTY, errno.EEXIST):  # POSIX allows either

@@ -42,13 +42,28 @@ class DirTree(object):
         self._draining = None  # locked for a rename or rmdir, waiting for the jobs beneath it to finish
         self._drain_deadline = 0
         self._mkdir_in_flight = False
+        self.seq = 0  # bumped on every dispatch; File.last_active compares against it
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
+        self.listed_names_checked = 0
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
         self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
         self._write_ids = itertools.count(1)
 
     def next_write_id(self):
         return next(self._write_ids)
+
+    def hold(self, held):
+        """A job involving `held` was dispatched."""
+        self.seq += 1
+        for x in held:
+            x.busy += 1
+            x.last_active = self.seq
+
+    def release(self, held):
+        """The result of a job involving `held` was processed."""
+        for x in held:
+            x.busy -= 1
+            x.last_active = self.seq
 
     def new_dir(self):
         """Track a new directory under the root or an active directory not yet at MAX_DIR_DEPTH, for a mkdir to
@@ -138,7 +153,11 @@ class Directory(object):
         self.ondisk = False
         self.retired = False
         self.busy = 0  # dispatched jobs on this directory or anything beneath it that have no result yet
+        self.last_active = 0
         self.locked = False  # a rename or rmdir of this directory is draining or in flight
+        self.listing = 0  # lists in flight; files are not pruned meanwhile, so the list result can judge them
+        self.renaming_to = set()  # destination names of renames in flight, not tracked until their result
+        self.unsure_names = set()  # pruned names whose existence was unknown
         self.had_files = False
         self.size = 0
         self.files_dict = {}
@@ -231,13 +250,12 @@ class Directory(object):
         f = random.choice(self._files)
         if f.busy and not f.contended:
             return None
-        if f.gone and not f.busy and random.random() < PRUNE_ON_PICK:
+        if f.gone and not f.busy and not self.listing and random.random() < PRUNE_ON_PICK:
+            if not f.existence_known:
+                self.unsure_names.add(f.name)
             self._drop(f)
             return None
         return f
-
-    def delete_file_by_name(self, name):
-        self._drop(self.files_dict[name_hash(name)])
 
     def rename_file(self, source_name, dest_name, data_state):
         """Track source_name as moved to dest_name; data_state is the source's data when the rename was
@@ -269,6 +287,7 @@ class File(object):
         self.size = 0
         self.slot = None  # index in Directory._files
         self.busy = 0  # dispatched jobs involving this file that have no result yet
+        self.last_active = 0  # DirTree.seq when a job involving this file was last dispatched or finished
         self.contended = False  # may take overlapping operations, which the race bookkeeping below accounts for
         # Verification bookkeeping. Updated by the controller when a request is dispatched and when its
         # response arrives, so checks never depend on client clocks.
@@ -349,6 +368,12 @@ class File(object):
     def gone(self):
         """The name was deleted or renamed away and nothing has recreated it."""
         return self.ns_gen > 0 and not self.ondisk
+
+    @property
+    def existence_known(self):
+        """ondisk is exact: overlapping results may settle a hot file's existence wrongly, and a failed write or
+        touch leaves it None (it may have created the file)."""
+        return not self.contended and self.ondisk is not None
 
     @property
     def ns_quiet(self):

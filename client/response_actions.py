@@ -144,9 +144,8 @@ def mkdir(mount_point, incoming_data, **kwargs):
 
 
 def list_dir(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
-    os.listdir(''.join([mount_point, incoming_data['target']]))
-    return outgoing_data
+    with os.scandir(''.join([mount_point, incoming_data['target']])) as entries:
+        return {'names': [e.name for e in entries if not e.is_dir(follow_symlinks=False)]}
 
 
 def delete(mount_point, incoming_data, **kwargs):

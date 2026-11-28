@@ -430,8 +430,13 @@ architecture review (Nov 28), not started.
       while mutations on its source are pending now links back to the
       source (`File.renamed_from`) and stays unverifiable until they
       finish.
-- [ ] Directory listings compared with the expected names (minus names with
-      operations in flight).
+- [x] Directory listings compared with the expected file names. A name is
+      judged only if its file had no job dispatched, running or finished
+      while the listing could have run (`DirTree.seq` against
+      `File.last_active`). Hot files, destinations of renames in flight,
+      and names a failed write or touch may have created are skipped;
+      nothing is pruned while a listing is out. Subdirectories are not
+      compared yet. `list` is 1% of `iops_rw` and 3% of `metadata`.
 - [ ] `stat` size and inode compared across mounts; hard links and symlinks
       if wanted.
 - [ ] Re-read old data. Only ~10 directories are active and a directory is

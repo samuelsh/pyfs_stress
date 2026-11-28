@@ -14,6 +14,9 @@ def message_to_pretty_string(incoming_message):
     Returns:
         str
     """
+    if 'names' in incoming_message.get('data', {}):  # a listing holds up to MAX_FILES_PER_DIR names
+        incoming_message = dict(incoming_message,
+                                data=dict(incoming_message['data'], names=len(incoming_message['data']['names'])))
     try:
         formatted_message = "{0} | {1} | {2} | [errno:{3}] | {4} | {5} | data: {6} | {7}".format(
             incoming_message['result'],

@@ -23,7 +23,7 @@ from config import error_codes  # noqa: E402
 from locking import FLock  # noqa: E402
 from server.async_controller import Controller, Job  # noqa: E402
 from server.request_actions import request_action  # noqa: E402
-from server.response_actions import response_action  # noqa: E402
+from server.response_actions import involved, response_action  # noqa: E402
 from tree import dirtree  # noqa: E402
 from tree.dirtree import DirTree  # noqa: E402
 
@@ -329,6 +329,94 @@ def test_enoent_on_synced_directory_is_detected(h):
         os.remove(h.path_of(d + '/' + name))
     os.rmdir(h.path_of(d))
     assert h.complete(work, h.execute(work)) is True
+
+
+@pytest.fixture
+def plain(tmp_path):
+    """One directory with three exclusive (not hot) files, one of them written: listings judge all of them."""
+    harness = Harness(str(tmp_path))
+    harness.dir_tree.contended_op_ratio = 0
+    harness.run('mkdir')
+    for _ in range(3):
+        harness.run('touch')
+    harness.run('write')
+    return harness
+
+
+def dispatch_held(harness, action):
+    """Dispatch and hold the job's files busy, as the controller does."""
+    work = harness.dispatch(action)
+    held = involved(harness.dir_tree, work['data'])
+    harness.dir_tree.hold(held)
+    return work, held
+
+
+def complete_held(harness, work, held, msg):
+    critical = harness.complete(work, msg)
+    harness.dir_tree.release(held)
+    return critical
+
+
+def test_listing_matches_the_tracked_names(plain):
+    plain.run('delete')
+    plain.run('rename')
+    _, msg, critical = plain.run('list')
+    assert msg['result'] == 'success' and not critical
+    assert plain.dir_tree.listed_names_checked == len(plain.only_dir()._files) >= 3
+
+
+def test_file_missing_from_listing_is_detected(plain):
+    work = plain.dispatch('list')
+    os.remove(plain.path_of(f"{work['data']['target']}/{file_names(plain)[0]}"))
+    assert plain.complete(work, plain.execute(work)) is True
+
+
+def test_unknown_file_in_listing_is_detected(plain):
+    d = plain.path_of(plain.only_dir().path)
+    os.mkdir(d + '/subdir')
+    open(d + '/.nfs000000001', 'w').close()  # NFS silly rename of an open, deleted file
+    assert plain.run('list')[2] is False
+    open(d + '/stray', 'w').close()
+    assert plain.run('list')[2] is True
+
+
+@pytest.mark.parametrize('remove', ['delete', 'rename'])
+@pytest.mark.parametrize('listed_first', [True, False])
+def test_listing_racing_a_removal_is_not_judged(plain, remove, listed_first):
+    listing = plain.dispatch('list')
+    work, held = dispatch_held(plain, remove)
+    if listed_first:
+        list_msg = plain.execute(listing)
+        complete_held(plain, work, held, plain.execute(work))
+    else:  # the removal ran first and its result is still out
+        remove_msg = plain.execute(work)
+        list_msg = plain.execute(listing)
+    assert plain.complete(listing, list_msg) is False
+    if not listed_first:
+        complete_held(plain, work, held, remove_msg)
+
+
+def test_name_removed_during_a_listing_is_not_pruned_before_its_result(plain, monkeypatch):
+    listing = plain.dispatch('list')
+    work, held = dispatch_held(plain, 'delete')
+    list_msg = plain.execute(listing)
+    complete_held(plain, work, held, plain.execute(work))
+    monkeypatch.setattr(dirtree, 'PRUNE_ON_PICK', 1)
+    for _ in range(50):
+        plain.only_dir().get_random_file()
+    assert plain.complete(listing, list_msg) is False
+
+
+def test_failed_write_on_a_removed_name_leaves_its_existence_unknown(plain):
+    _, msg, _ = plain.run('delete')
+    removed = posixpath.basename(msg['target'])
+    plain.only_dir().get_random_file = lambda: plain.only_dir().get_file_by_name(removed)
+    work = plain.dispatch('write')
+    msg = plain.execute(work)  # recreated the name
+    msg.update(result='failed', error_code=errno.EIO, error_message='EIO')
+    assert plain.complete(work, msg) is True
+    del plain.only_dir().get_random_file
+    assert plain.run('list')[2] is False
 
 
 def dispatch_for(harness, action, file_name):

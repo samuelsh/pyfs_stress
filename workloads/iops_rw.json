@@ -5,7 +5,7 @@
   },
     "file_ops": {
        "mkdir": 2,
-        "list": 0,
+        "list": 1,
         "delete": 5,
         "touch": 15,
         "stat": 1,
@@ -14,7 +14,7 @@
         "rename_exist": 2,
         "rename_dir": 1,
         "rmdir": 1,
-        "write": 43,
+        "write": 42,
         "truncate": 5
   }
 }

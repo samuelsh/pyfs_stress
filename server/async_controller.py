@@ -171,8 +171,7 @@ class Controller(object):
                 self._process_incoming_messages()
                 continue
             job = Job({'action': action, 'data': request_data}, involved(self._dir_tree, request_data))
-            for x in job.held:
-                x.busy += 1
+            self._dir_tree.hold(job.held)
             if self._journal:
                 self._journal.record(job.id, action, request_data)
             yield job
@@ -264,8 +263,7 @@ class Controller(object):
         except Exception:
             self.logger.exception(f"[{worker_id}]: failed to process result of job {job.id}: {formatted_message}")
             is_critical = True
-        for x in job.held:
-            x.busy -= 1
+        self.dir_tree.release(job.held)
         if is_critical:
             self._record_critical()
 
@@ -317,7 +315,8 @@ class Controller(object):
             f"Run summary: {self.test_stats['total']} operations, "
             f"{self.test_stats['success']['total']} succeeded, {self.test_stats['failed']['total']} failed, "
             f"{self.critical_errors} critical errors; successful reads: {checks['verified']} verified, "
-            f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified")
+            f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified; "
+            f"{self._dir_tree.listed_names_checked} listed names checked")
 
     def _check_read_coverage(self):
         """A run that verifies (almost) no data must not pass just because it found no corruption."""
