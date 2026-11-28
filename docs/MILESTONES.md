@@ -437,6 +437,9 @@ architecture review (Nov 28), not started.
       and names a failed write or touch may have created are skipped;
       nothing is pruned while a listing is out. Subdirectories are not
       compared yet. `list` is 1% of `iops_rw` and 3% of `metadata`.
+      First lab run (10:49): 31 listings, 470 names checked, 0 critical
+      errors. Only 1,977 operations: a slow cluster phase again (truncate
+      23 s, touch 0.6 s on average); listings took 0.5% of worker time.
 - [ ] `stat` size and inode compared across mounts; hard links and symlinks
       if wanted.
 - [ ] Re-read old data. Only ~10 directories are active and a directory is
