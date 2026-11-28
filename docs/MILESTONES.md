@@ -372,18 +372,22 @@ architecture review (Nov 28), not started.
 - [x] With `--lookupcache pos/all`, name checks were still exact, so cache
       windows would report false `ENOENT` and corruption. Now a name is
       only checked once `acdirmax` (from the mount options, default 60 s)
-      has passed since it last changed: created by touch or write, a
-      delete, rename or rename-over of it started or finished, or a
-      directory above it renamed. Until then requests on it expect
-      nothing (existence, inode, size, data) and their results are
-      handled as racing a removal; listings skip such names, and
-      subdirectories while a child changed within the window; changed
-      names are not pruned, archived or re-read as old data. A write or
-      truncate on such a name may land on the inode the name had before,
-      so the files that inode was renamed to since stay unverifiable
-      until it finishes. New names need no wait: nothing looks them up
-      before they are tracked. Rename and delete resolve names on the
-      server, so their results still count.
+      has passed since it last changed: a delete, rename or rename-over of
+      it started or finished, or a write recreated it. Until then requests
+      on it expect nothing (existence, inode, size, data) and their
+      results are handled as racing a removal; listings skip such names,
+      and subdirectories while a child changed within the window; changed
+      names are not pruned or archived. A write or truncate on such a name
+      may land on the inode the name had before, so the files that inode
+      was renamed to since stay unverifiable until it finishes. Rename and
+      delete resolve names on the server, so their results still count.
+      Mounts cache (directory, name) pairs, so new names (their file is
+      held busy until created, so nothing looks them up before) and names
+      beneath a renamed directory need no wait. Stamping those too (first
+      lab run, 18:32, `--lookupcache all`) left almost nothing checked:
+      11,032 operations, 74 verified reads of 1,890 (the 5% floor made it
+      the run's one critical error), inode checked 395 times, and no false
+      positives.
 - [x] Directory tree instead of a flat list (Nov 28). Each `Directory` has a
       parent and `children` by name; its path is computed from the chain and
       targets are resolved by walking from the root, so renaming a directory

@@ -104,13 +104,11 @@ class DirTree(object):
         d.ondisk = True
         self.active.append(d)
 
-    def unsure_name(self, d, f=None):
-        """With a lookup cache, another mount may still resolve the path to what it named before: the file's name or
-        a directory above it changed within name_cache_s."""
-        if not self.name_cache_s:
-            return False
-        since = clock() - self.name_cache_s
-        return (f is not None and f.name_changed_at > since) or any(x.name_changed_at > since for x in d.chain())
+    def unsure_name(self, f):
+        """With a lookup cache, another mount may still resolve f's name to what it named before: it changed within
+        name_cache_s. Mounts cache (directory, name) pairs, so a rename of a directory above leaves the names beneath
+        resolving afresh."""
+        return bool(self.name_cache_s) and f.name_changed_at > clock() - self.name_cache_s
 
     def stale_mutation(self, f):
         """A write or truncate was sent on a name that changed within name_cache_s. Through a stale cache entry it may
@@ -130,7 +128,7 @@ class DirTree(object):
         d.retired = True
         self.active.remove(d)
         for f in d._files:
-            if f.content_known and not self.unsure_name(d, f):
+            if f.content_known and not self.unsure_name(f):
                 self._archive((d, f.name, f.expected_content()))
         d.files_dict.clear()
         d._files.clear()
@@ -146,7 +144,7 @@ class DirTree(object):
         """Every file whose content is known exactly, as JSON lines for re-verification (--verify). Paths under a
         directory with a rename or rmdir pending may still change, so those files are left out."""
         known = [(d, f.name, f.expected_content()) for d in self.active for f in d._files
-                 if f.content_known and not self.unsure_name(d, f)]
+                 if f.content_known and not self.unsure_name(f)]
         for d, name, content in self.archive + known:
             if not d.blocked:
                 yield dict(content, target=f'{d.path}/{name}', run_id=self.run_id)
@@ -192,7 +190,6 @@ class Directory(object):
         self.file_names_generator = file_names_generator
         self.contended_op_ratio = contended_op_ratio
         self.name_cache_s = name_cache_s
-        self.name_changed_at = 0  # renamed. Nothing targets a new directory before its mkdir, so no mount caches it
         self.child_changed_at = 0  # a mkdir, rename_dir or rmdir of a direct subdirectory finished
         self.hot = []  # contended files, refilled by touch as names are deleted or renamed away
         self.parent = parent
@@ -243,7 +240,6 @@ class Directory(object):
         del self.parent.children[self._name]
         self._name = new_name
         self.parent.children[new_name] = self
-        self.name_changed_at = clock()
 
     @property
     def known_empty(self):
@@ -356,8 +352,8 @@ class File(object):
         # opened the inode before the rename and may still land here, whatever happens to this name meanwhile
         self.renamed_from = None
         self.renamed_to = None  # with a lookup cache: the file this name's inode was last renamed to
-        # A create, or a delete/rename of it or a rename over it, started or ended. A new name is only looked up once
-        # tracked, so its create result stamps it.
+        # A delete/rename of it or a rename over it started or ended, or a write recreated it. A new name needs no
+        # stamp: its file is held busy until created, so no mount looks it up before.
         self.name_changed_at = 0
         # Each delete/rename of the name starts a new incarnation. Results of operations dispatched in an older
         # incarnation, or while a removal was in flight (its order on the server is unknown), must not update it.

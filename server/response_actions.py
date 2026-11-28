@@ -162,8 +162,6 @@ def touch_success(logger, incoming_message, dir_tree, request):
     if not _same_incarnation(f, request):
         logger.debug(f"Touch of {request['target']} raced a delete/rename, existence unknown")
         return False
-    if not f.ondisk:
-        f.name_changed_at = dirtree.clock()
     f.ondisk = True
     f.size = max(f.size, 1)  # touch writes one byte
     f.creation_time = _message_time(incoming_message)
@@ -484,6 +482,4 @@ def handle_failure(logger, incoming_message, dir_tree, request):
         return generic_error_handler(logger, incoming_message)
     if code == errno.ENOENT and action != 'mkdir':
         return _check_enoent(logger, incoming_message, dir_tree, request)
-    if code == errno.ENOENT and request.get('parent_unsure'):
-        return False
     return generic_error_handler(logger, incoming_message)

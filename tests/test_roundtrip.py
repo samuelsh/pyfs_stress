@@ -710,6 +710,7 @@ def test_a_recently_changed_name_is_not_checked_until_the_cache_expires(cached, 
     cached.wait()
     assert cached.run('list')[2] is False, "the write may have created the name or not"
     cached.run('write')
+    assert cached.dispatch('stat')['data']['verify_exists'] is False, "mounts may still cache the name as missing"
     cached.wait()
     stat = cached.dispatch('stat')
     assert stat['data']['verify_exists'] and stat['data']['exclusive']
@@ -717,22 +718,15 @@ def test_a_recently_changed_name_is_not_checked_until_the_cache_expires(cached, 
     assert cached.complete(stat, cached.execute(stat)) is True
 
 
-def test_names_created_or_renamed_within_the_cache_window_are_not_checked(cached, monkeypatch):
+def test_subdirectories_are_not_judged_within_the_cache_window_of_a_change(cached, monkeypatch):
     pin(cached, monkeypatch, name_of(cached.run('touch')[0]))
-    assert cached.dispatch('stat')['data']['verify_exists'] is False
-    cached.wait()
-    assert cached.dispatch('stat')['data']['verify_exists'] is True
     cached.run('rename_dir')
-    assert cached.dispatch('stat')['data']['verify_exists'] is False
-    assert cached.dispatch('list')['data']['verify_exists'] is False
+    assert cached.dispatch('stat')['data']['verify_exists'] is True, "new names, and names beneath a renamed directory"
     d = cached.only_dir()
+    cached.dir_tree.get_random_dir = lambda: d
     mkdir = mkdir_under(cached, monkeypatch, d)
-    path = cached.path_of(d.path)
-    os.rename(path, path + '.away')  # what a mount resolving the old name finds
-    msg = cached.execute(mkdir)
-    os.rename(path + '.away', path)
-    assert cached.complete(mkdir, msg) is False
-    os.mkdir(path + '/stray')
+    assert cached.complete(mkdir, cached.execute(mkdir)) is False
+    os.mkdir(cached.path_of(d.path) + '/stray')
     assert cached.run('list')[2] is False
     cached.wait()
     assert cached.run('list')[2] is True
@@ -771,17 +765,6 @@ def test_a_file_whose_name_changed_within_the_cache_window_is_not_archived(cache
     assert list(cached.dir_tree.expected_state()) == []
     cached.dir_tree.retire(cached.only_dir())
     assert cached.dir_tree.archive == []
-
-
-def test_old_data_is_not_read_under_a_recently_renamed_directory(cached, monkeypatch):
-    monkeypatch.setattr(request_actions, 'OLD_DATA_READ_RATIO', 1)
-    d = cached.only_dir()
-    cached.dir_tree.retire(d)
-    assert len(cached.dir_tree.archive) == 1
-    d.name_changed_at = dirtree.clock()  # as a rename of it or of an ancestor does
-    assert request_actions.read_request(logger, cached.dir_tree) is None
-    cached.wait()
-    assert cached.dispatch('read')['data']['old_data']
 
 
 def unlock_failed(msg):
