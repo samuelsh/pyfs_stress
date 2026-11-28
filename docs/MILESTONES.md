@@ -287,3 +287,27 @@ files.
       mark re-queued jobs. Document that `--seed` does not make runs
       reproducible on its own (async timing, unseeded client choices).
 - [ ] Replace `TestSeedLogic` (tests Python's `random`, not our code).
+
+---
+
+## Stamped data blocks (Nov 28)
+
+Every write used the same 16-byte pattern, so data written to the wrong file
+or offset, or a read returning an older write of the same size, hashed the
+same and passed.
+
+- [x] Every 4 KB block of a write repeats a 32-byte stamp: magic, run id
+      (random per run, not derived from `--seed`), write id (controller
+      counter, journaled with the write request) and the block's own file
+      offset. A torn block no longer repeats one stamp, so no separate block
+      checksum is needed. Building 1 MB costs about as much as hashing it.
+- [x] The hash comparison stays the verdict. On a mismatch the client
+      reports the first bad block: `eof`, `zeros`, `torn`, `unknown`, or the
+      `stamp` it holds (run, write, offset), logged with the expected write id.
+- [x] Removed the dead `read_direct`/`write_direct`.
+- [x] Lab run (Nov 28 09:08, same settings as 08:54): 13,875 operations,
+      0 critical errors, 1,294 verified reads of stamped data across the 4
+      VIP mounts, 0 hash mismatches, 0 suspected lost truncates.
+- [ ] Not done: checking regions other than the last write. Files are sparse
+      up to 1 TB, so a scrub would sample blocks and accept zeros or any stamp
+      of this run with the right offset.

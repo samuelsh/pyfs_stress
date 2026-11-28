@@ -87,7 +87,7 @@ def test_directory_rename_file():
     d.touch()
     f = d.get_file_by_name('original')
     f.ondisk = True
-    state = {'data_pattern': 7, 'chunk_size': 4096, 'hash': 123, 'offset': 100, 'size': 4196}
+    state = {'write_id': 7, 'chunk_size': 4096, 'hash': 123, 'offset': 100, 'size': 4196}
     new_f = d.rename_file('original', 'renamed', state)
     assert new_f.name == 'renamed'
     assert new_f.data_state() == state
@@ -98,7 +98,7 @@ def test_directory_rename_file():
 
 def test_file_removal_starts_empty_unverified_incarnation():
     f = File(name='f')
-    f.set_data_state({'data_pattern': 7, 'chunk_size': 4096, 'hash': 123, 'offset': 100, 'size': 4196})
+    f.set_data_state({'write_id': 7, 'chunk_size': 4096, 'hash': 123, 'offset': 100, 'size': 4196})
     ns_gen, write_gen = f.ns_gen, f.write_gen
     f.begin_remove()
     assert (f.ns_gen, f.write_gen) == (ns_gen + 1, write_gen + 1)

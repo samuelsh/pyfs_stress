@@ -4,9 +4,8 @@ import random
 import shutil
 import errno
 import fcntl
-# import data_operations.data_generators
+import struct
 import sys
-import mmap
 from timeit import default_timer as timer
 
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
@@ -14,8 +13,6 @@ from config import error_codes
 
 __author__ = "samuels"
 
-PATTERN_2 = b'0123456789ABCDEF'
-PATTERN = b'1234999988884321'
 MAX_DIR_SIZE = 128 * 1024
 INLINE = INLINE_MAX_SIZE = 3499
 KB1 = 1024
@@ -36,30 +33,42 @@ GB512 = (GB1 * 512)  # level 2 can map up to 256GB
 TB128 = (TB1 * 128)  # level 3 can map up to 128TB
 ZERO_PADDING_START = 128 * MB1  # 128MB
 MAX_FILE_SIZE = TB1 + MB1
-DATA_PATTERN_A = {'pattern': PATTERN, 'repeats': KB4 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB4 // len(PATTERN))).intdigest()}
-DATA_PATTERN_B = {'pattern': PATTERN, 'repeats': KB8 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB8 // len(PATTERN))).intdigest()}
-DATA_PATTERN_C = {'pattern': PATTERN, 'repeats': KB16 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB16 // len(PATTERN))).intdigest()}
-DATA_PATTERN_D = {'pattern': PATTERN, 'repeats': KB32 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB32 // len(PATTERN))).intdigest()}
-DATA_PATTERN_E = {'pattern': PATTERN, 'repeats': KB64 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB64 // len(PATTERN))).intdigest()}
-DATA_PATTERN_F = {'pattern': PATTERN, 'repeats': KB128 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB128 // len(PATTERN))).intdigest()}
-DATA_PATTERN_G = {'pattern': PATTERN, 'repeats': KB256 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB256 // len(PATTERN))).intdigest()}
-DATA_PATTERN_H = {'pattern': PATTERN, 'repeats': KB512 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB512 // len(PATTERN))).intdigest()}
-DATA_PATTERN_I = {'pattern': PATTERN, 'repeats': MB1 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (MB1 // len(PATTERN))).intdigest()}
-
 PADDING = [0, ZERO_PADDING_START]
 OFFSETS_LIST = [0, INLINE, KB1, KB4, MB1, MB512, GB1, GB256, GB512, TB1]
-DATA_PATTERNS_LIST = [DATA_PATTERN_A, DATA_PATTERN_B, DATA_PATTERN_C, DATA_PATTERN_D, DATA_PATTERN_E, DATA_PATTERN_F,
-                      DATA_PATTERN_G, DATA_PATTERN_H, DATA_PATTERN_I]
-# DATA_PATTERNS_LIST = [DATA_PATTERN_I]
+CHUNK_SIZES = [KB4, KB8, KB16, KB32, KB64, KB128, KB256, KB512, MB1]
+
+# Every 4 KB block of a write repeats a stamp naming the run, the write and the block's own file offset. Data that
+# landed in the wrong file or offset, was left over from another write or run, or is torn, hashes differently and
+# can be told apart when the read is diagnosed.
+BLOCK = KB4
+STAMP = struct.Struct('>8sQQQ')
+STAMP_MAGIC = b'PYFSBLK1'
+STAMPS_PER_BLOCK = BLOCK // STAMP.size
+
+
+def stamped(run_id, write_id, offset, size):
+    return b''.join(STAMP.pack(STAMP_MAGIC, run_id, write_id, offset + i) * STAMPS_PER_BLOCK
+                    for i in range(0, size, BLOCK))
+
+
+def describe_block(buf, at):
+    """What the block read at file offset `at` holds."""
+    if not buf:
+        return {'at': at, 'kind': 'eof'}
+    if not buf.strip(b'\0'):
+        return {'at': at, 'kind': 'zeros', 'len': len(buf)}
+    head = buf[:STAMP.size]
+    if head.startswith(STAMP_MAGIC) and buf == head * STAMPS_PER_BLOCK:
+        _, run_id, write_id, offset = STAMP.unpack(head)
+        return {'at': at, 'kind': 'stamp', 'run_id': run_id, 'write_id': write_id, 'offset': offset}
+    return {'at': at, 'kind': 'torn' if STAMP_MAGIC in buf else 'unknown', 'len': len(buf)}
+
+
+def first_bad_block(buf, expected, offset):
+    for i in range(0, len(expected), BLOCK):
+        if buf[i:i + BLOCK] != expected[i:i + BLOCK]:
+            return describe_block(buf[i:i + BLOCK], offset + i)
+    return None
 
 
 class DynamoException(EnvironmentError):
@@ -182,6 +191,9 @@ def read(mount_point, incoming_data, **kwargs):
         buf = f.read(chunk_size)
         release_lock(flock, f.fileno(), chunk_size, offset)
         outgoing_data['hash'] = xxhash.xxh64(buf).intdigest()
+        if chunk_size and outgoing_data['hash'] != incoming_data['hash']:
+            expected = stamped(incoming_data['run_id'], incoming_data['write_id'], offset, chunk_size)
+            outgoing_data['bad_block'] = first_bad_block(buf, expected, offset)
         outgoing_data['offset'] = offset
         outgoing_data['chunk_size'] = chunk_size
         outgoing_data['uuid'] = incoming_data['uuid']
@@ -199,11 +211,9 @@ def write(mount_point, incoming_data, **kwargs):
         # speed up thing by replacing python's slow randint():
         # https://eli.thegreenplace.net/2018/slow-and-fast-methods-for-generating-random-integers-in-python/
         offset = int(random.random() * MAX_FILE_SIZE)
-    pattern_index = int(random.random() * len(DATA_PATTERNS_LIST))
-    data_pattern = DATA_PATTERNS_LIST[pattern_index]
-    pattern_to_write = data_pattern['pattern'] * data_pattern['repeats']
-    chunk_size = len(pattern_to_write)
-    data_hash = data_pattern['checksum']
+    chunk_size = CHUNK_SIZES[int(random.random() * len(CHUNK_SIZES))]
+    pattern_to_write = stamped(incoming_data['run_id'], incoming_data['write_id'], offset, chunk_size)
+    data_hash = xxhash.xxh64(pattern_to_write).intdigest()
     file_path = ''.join([mount_point, incoming_data['target']])
     # Create a missing file without O_TRUNC: two writers racing to create it must not wipe each other's data
     with os.fdopen(os.open(file_path, os.O_RDWR | os.O_CREAT, 0o666), 'r+b') as f:
@@ -221,8 +231,6 @@ def write(mount_point, incoming_data, **kwargs):
         # if read_hash != data_hash:
         #     outgoing_data['dynamo_error'] = error_codes.HASHERR
         #     outgoing_data['bad_hash'] = read_hash
-        # fcntl.lockf(f.fileno(), fcntl.LOCK_UN, data_pattern['repeats'], offset)
-    outgoing_data['data_pattern'] = data_pattern['pattern'].decode()
     outgoing_data['chunk_size'] = chunk_size
     outgoing_data['hash'] = data_hash
     outgoing_data['offset'] = offset
@@ -298,89 +306,3 @@ def truncate(mount_point, incoming_data, **kwargs):
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data
 
-
-def read_direct(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
-    flock = kwargs['flock']
-    fd = None
-    try:
-        f_path = "{0}{1}".format(mount_point, incoming_data['target'])
-        fd = os.open(f_path, os.O_RDONLY | os.O_DIRECT)
-        mmap_buf = mmap.mmap(fd, 0, prot=mmap.PROT_READ)
-        offset = incoming_data['offset']
-        chunk_size = incoming_data['chunk_size']
-        mmap_buf.seek(offset)
-        flock.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, chunk_size, offset)
-        buf = mmap_buf.read(chunk_size)
-        flock.lockf(fd, fcntl.LOCK_UN)
-        os.close(fd)
-    except (IOError, OSError) as env_error:
-        if fd:
-            os.close(fd)
-        raise env_error
-    hasher = xxhash.xxh64()
-    hasher.update(buf)
-    outgoing_data['hash'] = hasher.hexdigest()
-    outgoing_data['offset'] = offset
-    outgoing_data['chunk_size'] = chunk_size
-    outgoing_data['uuid'] = incoming_data['uuid']
-    outgoing_data['tid'] = incoming_data['tid']
-    return outgoing_data
-
-
-def write_direct(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
-    hasher = xxhash.xxh64()
-    fp = None
-    if incoming_data['io_type'] == 'sequential':
-        offset = incoming_data['offset'] + incoming_data['data_pattern_len']
-    else:
-        padding = random.choice(PADDING)
-        base_offset = random.choice(OFFSETS_LIST) + padding
-        offset = base_offset + random.randint(base_offset, MAX_FILE_SIZE)
-    data_pattern = random.choice(DATA_PATTERNS_LIST)
-    pattern_to_write = data_pattern['pattern'] * data_pattern['repeats']
-    hasher.update(pattern_to_write)
-    data_hash = hasher.hexdigest()
-    try:
-        fp = os.open("{0}{1}".format(mount_point, incoming_data['target']), os.O_WRONLY | os.O_DIRECT)
-        fcntl.lockf(fp, fcntl.LOCK_EX | fcntl.LOCK_NB, data_pattern['repeats'], offset, 0)
-        os.lseek(fp, offset, os.SEEK_SET)
-        pattern_len = data_pattern['repeats']
-        aligned_pattern_len = pattern_len if not pattern_len % 2 else pattern_len + 1  # write pattern needs to be
-        #  stored in allgned memory buffer
-        mmap_buf = mmap.mmap(-1, int(aligned_pattern_len), prot=mmap.PROT_WRITE)
-        mmap_buf.write(data_pattern['pattern'] * aligned_pattern_len)
-        os.write(fp, mmap_buf)
-        os.fsync(fp)
-        #  Checking if original data pattern and pattern on disk are the same
-        os.lseek(fp, offset, os.SEEK_SET)
-        buf = os.read(fp, data_pattern['repeats'])
-        hasher = xxhash.xxh64()
-        hasher.update(buf)
-        read_hash = hasher.hexdigest()
-        if read_hash != data_hash:
-            outgoing_data['dynamo_error'] = error_codes.HASHERR
-            outgoing_data['bad_hash'] = read_hash
-        fcntl.lockf(fp, fcntl.LOCK_UN)
-        os.close(fp)
-    except (IOError, OSError) as env_error:
-        if fp:
-            try:
-                fcntl.lockf(fp, fcntl.LOCK_UN)
-            except OSError as os_err:
-                if os_err.errno == errno.ENOLCK:
-                    pass
-                else:
-                    os.close(fp)
-                    raise os_err
-            os.close(fp)
-        raise env_error
-    outgoing_data['data_pattern'] = data_pattern['pattern']
-    outgoing_data['chunk_size'] = data_pattern['repeats']
-    outgoing_data['hash'] = data_hash
-    outgoing_data['offset'] = offset
-    outgoing_data['uuid'] = incoming_data['uuid']
-    outgoing_data['io_type'] = incoming_data['io_type']
-    outgoing_data['tid'] = incoming_data['tid']
-    return outgoing_data

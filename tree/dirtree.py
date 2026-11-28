@@ -1,3 +1,5 @@
+import itertools
+import os
 import xxhash
 import random
 from collections import Counter
@@ -64,6 +66,12 @@ class DirTree(object):
         self.synced_nodes = {}
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         self.contended_op_ratio = CONTENDED_OP_RATIO
+        # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
+        self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
+        self._write_ids = itertools.count(1)
+
+    def next_write_id(self):
+        return next(self._write_ids)
 
     def append_node(self):
         directory = Directory(self.file_names, self.contended_op_ratio)
@@ -258,8 +266,8 @@ class File(object):
         # self._name = StringUtils.get_random_string_nospec(64)
         self._name = next(file_name_generator) if file_name_generator else name
         # Last completed write: the byte range [data_pattern_offset, data_pattern_offset + data_pattern_len)
-        # is expected to hash to data_pattern_hash
-        self.data_pattern = 0
+        # is expected to hash to data_pattern_hash and to hold blocks stamped with write_id
+        self.write_id = 0
         self.data_pattern_len = 0
         self.data_pattern_hash = EMPTY_HASH
         self.data_pattern_offset = 0
@@ -341,15 +349,15 @@ class File(object):
         return self.pending_handle_ops == 0
 
     def data_state(self):
-        return {'data_pattern': self.data_pattern, 'chunk_size': self.data_pattern_len,
+        return {'write_id': self.write_id, 'chunk_size': self.data_pattern_len,
                 'hash': self.data_pattern_hash, 'offset': self.data_pattern_offset, 'size': self.size}
 
     def set_data_state(self, state):
-        self.data_pattern = state['data_pattern']
+        self.write_id = state['write_id']
         self.data_pattern_len = state['chunk_size']
         self.data_pattern_hash = state['hash']
         self.data_pattern_offset = state['offset']
         self.size = state['size']
 
 
-EMPTY_DATA_STATE = {'data_pattern': 0, 'chunk_size': 0, 'hash': EMPTY_HASH, 'offset': 0, 'size': 0}
+EMPTY_DATA_STATE = {'write_id': 0, 'chunk_size': 0, 'hash': EMPTY_HASH, 'offset': 0, 'size': 0}

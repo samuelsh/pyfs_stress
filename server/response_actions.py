@@ -137,6 +137,8 @@ def read_success(logger, incoming_message, dir_tree, request):
             f"incoming hash: {incoming_message['data']['hash']} "
             f"offset: {request['offset']} "
             f"chunk size: {request['chunk_size']} "
+            f"expected write: {request['write_id']} "
+            f"first bad block: {incoming_message['data'].get('bad_block')} "
             f"mount: {incoming_message.get('mount_point')}")
         return True
     return False
@@ -158,7 +160,7 @@ def write_success(logger, incoming_message, dir_tree, request):
     if wfile.creation_time is None:
         wfile.creation_time = write_time
     wfile.modify_time = write_time
-    wfile.data_pattern = data['data_pattern']
+    wfile.write_id = request['write_id']
     wfile.data_pattern_len = data['chunk_size']
     wfile.data_pattern_hash = data['hash']
     wfile.data_pattern_offset = data['offset']

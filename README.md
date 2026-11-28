@@ -15,7 +15,10 @@ Useful for anyone developing a new filesystem or testing an existing one.
 ## Features
 
 - Multi-client load & stress (tested with 60+ clients)
-- Data integrity and corruption monitoring via in-memory state tracking and xxHash checksums
+- Data integrity and corruption monitoring via in-memory state tracking and xxHash checksums. Every 4 KB
+  block written is stamped with the run, the write and its own file offset, so data written to the
+  wrong file or offset, stale data and torn blocks are detected, and a failed read reports what the
+  first bad block holds
 - NFS (v3, v4, v4.1) and SMB (v1, v2, v3) mounts
 - Filesystem operations: `mkdir`, `list`, `delete`, `touch`, `stat`, `read`, `write`, `rename`, `move`, `truncate`
 - Random and sequential reads/writes

@@ -91,7 +91,7 @@ def run_dir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(client_actions, 'OFFSETS_LIST', [0, 100, 4096])
     monkeypatch.setattr(client_actions, 'PADDING', [0])
-    monkeypatch.setattr(client_actions, 'DATA_PATTERNS_LIST', client_actions.DATA_PATTERNS_LIST[:3])
+    monkeypatch.setattr(client_actions, 'CHUNK_SIZES', client_actions.CHUNK_SIZES[:3])
     yield tmp_path
     for name in ('logger.server_logger', '__Collector__'):
         for handler in logging.getLogger(name).handlers[:]:

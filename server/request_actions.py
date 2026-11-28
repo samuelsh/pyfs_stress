@@ -149,7 +149,8 @@ def read_request(logger, dir_tree, **kwargs):
     _expect_file(data, rfile)
     data['tid'] = rfile.tid
     data['target'] = target
-    data['data_pattern'] = rfile.data_pattern
+    data['run_id'] = dir_tree.run_id
+    data['write_id'] = rfile.write_id
     data['chunk_size'] = rfile.data_pattern_len
     data['hash'] = rfile.data_pattern_hash
     data['offset'] = rfile.data_pattern_offset
@@ -176,6 +177,8 @@ def write_request(logger, dir_tree, **kwargs):
     data['target'] = target
     data['offset'] = wfile.data_pattern_offset
     data['data_pattern_len'] = wfile.data_pattern_len
+    data['run_id'] = dir_tree.run_id
+    data['write_id'] = dir_tree.next_write_id()
     data['io_type'] = kwargs['io_type']
     data['uuid'] = wfile.uuid
     return data

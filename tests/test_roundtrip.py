@@ -64,7 +64,7 @@ def small_client_offsets(monkeypatch):
     random.seed(1234)
     monkeypatch.setattr(client_actions, 'OFFSETS_LIST', [0, 100, 4096])
     monkeypatch.setattr(client_actions, 'PADDING', [0])
-    monkeypatch.setattr(client_actions, 'DATA_PATTERNS_LIST', client_actions.DATA_PATTERNS_LIST[:3])
+    monkeypatch.setattr(client_actions, 'CHUNK_SIZES', client_actions.CHUNK_SIZES[:3])
 
 
 @pytest.fixture
@@ -119,6 +119,31 @@ def test_corruption_is_detected(h):
     work = h.dispatch('read')
     corrupt(h, work)
     assert h.complete(work, h.execute(work)) is True
+
+
+def test_data_from_another_write_with_identical_size_is_detected(h):
+    """With one fixed pattern for every write, a block left over from (or misdirected by) another write of the same
+    size hashed the same and passed."""
+    h.run('write')
+    work = h.dispatch('read')
+    data = work['data']
+    other_write = data['write_id'] + 1000
+    with open(h.path_of(data['target']), 'r+b') as f:
+        f.seek(data['offset'])
+        f.write(client_actions.stamped(data['run_id'], other_write, data['offset'], data['chunk_size']))
+    msg = h.execute(work)
+    assert msg['data']['bad_block'] == {'at': data['offset'], 'kind': 'stamp', 'run_id': data['run_id'],
+                                        'write_id': other_write, 'offset': data['offset']}
+    assert h.complete(work, msg) is True
+
+
+def test_writes_are_stamped_with_their_write_id(h):
+    work, msg, _ = h.run('write')
+    with open(h.path_of(work['data']['target']), 'rb') as f:
+        f.seek(msg['data']['offset'])
+        block = f.read(client_actions.BLOCK)
+    assert client_actions.describe_block(block, msg['data']['offset'])['write_id'] == work['data']['write_id']
+    assert 'bad_block' not in h.run('read')[1]['data']
 
 
 def test_read_overlapping_later_write_is_not_verified(h):
