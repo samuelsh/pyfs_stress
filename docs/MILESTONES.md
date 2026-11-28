@@ -138,6 +138,18 @@ exit codes in every run. Findings and fixes:
       and results of operations dispatched in an older incarnation or while a
       removal was in flight (unknown order on the server) no longer update
       existence or data. Rename snapshots the source's data at dispatch.
+- [x] **Truncate made unknown data verifiable (tool bug).** `end_write`
+      recomputed verifiability from overlaps only, so a truncate of a file
+      renamed while a write was in flight marked it verifiable. Truncate
+      keeps the recorded range and now inherits the dispatch-time state.
+- [ ] **Investigate truncates that report success but do not take effect.**
+      Run 7: two `ftruncate` + `fsync` calls returned success, yet the
+      server kept the old size and mtime (checked afterwards from a fresh
+      mount). One of them targeted a name that had been renamed away and
+      recreated, and its size matched the old inode, which suggests the path
+      resolved to the old inode despite `lookupcache=none`. A plain
+      two-mount truncate/rename sequence does not reproduce it. Results now
+      carry the inode, observed size and mount to pin this down.
 - [x] **Client write truncated concurrent creators.** `write` opened a
       missing file with `w+b` after an existence check, so two writers
       creating the same file could wipe each other's data. Now
