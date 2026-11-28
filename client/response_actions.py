@@ -75,6 +75,17 @@ def acquire_lock(flock, fd, lock_type, length, offset):
         raise
 
 
+def release_lock(flock, fd, length, offset):
+    try:
+        flock.lockf(fd, fcntl.LOCK_UN, length, offset, 0)
+    except OSError as os_error:
+        # Linux reports any non-granted NLM UNLOCK reply as ENOLCK, including NLM4_STALE_FH for a file that was
+        # removed or replaced while it was open
+        if os_error.errno == errno.ENOLCK:
+            raise DynamoException(error_codes.UNLOCK_FAILED, "Unlock was not granted by the lock server")
+        raise
+
+
 class DataPatterns:
     def __init__(self):
         self.data_patterns_dict = {}
@@ -173,7 +184,7 @@ def read(mount_point, incoming_data, **kwargs):
         f.seek(offset)
         acquire_lock(flock, f.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB, chunk_size, offset)
         buf = f.read(chunk_size)
-        flock.lockf(f.fileno(), fcntl.LOCK_UN, chunk_size, offset)
+        release_lock(flock, f.fileno(), chunk_size, offset)
         outgoing_data['hash'] = xxhash.xxh64(buf).intdigest()
         outgoing_data['offset'] = offset
         outgoing_data['chunk_size'] = chunk_size
@@ -206,7 +217,7 @@ def write(mount_point, incoming_data, **kwargs):
         f.write(pattern_to_write)
         # f.flush()
         # os.fsync(f.fileno())
-        flock.lockf(f.fileno(), fcntl.LOCK_UN, chunk_size, offset)
+        release_lock(flock, f.fileno(), chunk_size, offset)
         #  Checking if original data pattern and pattern on disk are the same
         # f.seek(offset)
         # buf = f.read(len(pattern_to_write))

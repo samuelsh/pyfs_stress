@@ -1,6 +1,7 @@
 """
 Request builders. Besides the fields the client needs, every request records what the controller expected at
-dispatch time ('verify_exists', 'ns_gen', 'ns_quiet', 'verify_data', 'wgen', 'src_state'). Response handlers compare
+dispatch time ('verify_exists', 'ns_gen', 'ns_quiet', 'hgen', 'handles_quiet', 'verify_data', 'wgen', 'src_state').
+Response handlers compare
 against this snapshot instead of timestamps, so verification does not depend on client clocks.
 """
 from utils import shell_utils
@@ -27,15 +28,27 @@ def _record_incarnation(data, f, prefix=''):
     """Record which incarnation of the name the request targets, and whether no removal was in flight."""
     data[prefix + 'ns_gen'] = f.ns_gen
     data[prefix + 'ns_quiet'] = f.ns_quiet
+    _record_handles(data, f, prefix)
+
+
+def _record_handles(data, f, prefix='', replaces=False):
+    """Record whether no handle-invalidating operation was in flight, and the handle generation to compare against
+    (taken after the request's own replacement, so only other operations count as a race)."""
+    data[prefix + 'handles_quiet'] = f.handles_quiet
+    if replaces:
+        f.begin_replace()
+    data[prefix + 'hgen'] = f.handle_gen
 
 
 def _expect_file(data, f, removes=False):
     """Record whether f must exist when the request runs. Call before any other bookkeeping on f."""
     data['verify_exists'] = f.ondisk and f.ns_quiet
     data['ns_quiet'] = f.ns_quiet
+    data['handles_quiet'] = f.handles_quiet
     if removes:
         f.begin_remove()
     data['ns_gen'] = f.ns_gen
+    data['hgen'] = f.handle_gen
 
 
 def mkdir_request(logger, dir_tree, **kwargs):
@@ -211,7 +224,9 @@ def rename_exist_request(logger, dir_tree, **kwargs):
     uuid = src_file_to_rename.uuid
     src_file_to_rename.tid += 1
     _snapshot_rename_source(data, src_file_to_rename)
-    _record_incarnation(data, dst_file, prefix='dst_')
+    data['dst_ns_gen'] = dst_file.ns_gen
+    data['dst_ns_quiet'] = dst_file.ns_quiet
+    _record_handles(data, dst_file, prefix='dst_', replaces=True)
     dst_file.begin_write()
     data['tid'] = src_file_to_rename.tid
     data['target'] = target

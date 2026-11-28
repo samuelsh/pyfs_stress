@@ -367,6 +367,84 @@ def test_touch_estale_without_removal_is_critical(tmp_path):
     assert harness.complete(touch, estale(harness.execute(touch))) is True
 
 
+def unlock_failed(msg):
+    msg.update(result='failed', error_code=error_codes.UNLOCK_FAILED, error_message='Unlock was not granted')
+    return msg
+
+
+def dispatch_rename_over(harness, monkeypatch, src_name, dst_name):
+    directory = harness.dir_tree.get_dir_by_name(harness.only_dir()).data
+    picks = iter([directory.get_file_by_name(src_name), directory.get_file_by_name(dst_name)])
+    with monkeypatch.context() as m:
+        m.setattr(directory, 'get_random_file', lambda: next(picks))
+        return harness.dispatch('rename_exist')
+
+
+def name_of(work):
+    return work['data']['target'].split('/')[2]
+
+
+def file_names(harness):
+    return [f.name for f in harness.dir_tree.get_dir_by_name(harness.only_dir()).data.files_dict.values()]
+
+
+def test_enolck_on_unlock_is_reported_as_unlock_failure(h, monkeypatch):
+    h.run('write')
+
+    def lockf(fd, cmd, *args):
+        if cmd == client_actions.fcntl.LOCK_UN:
+            raise OSError(errno.ENOLCK, 'No locks available')
+        return client_actions.fcntl.lockf(fd, cmd, *args)
+
+    monkeypatch.setattr(h.client.flock, 'lockf', lockf)
+    for action in ('read', 'write'):
+        msg = h.execute(h.dispatch(action))
+        assert msg['result'] == 'failed' and msg['error_code'] == error_codes.UNLOCK_FAILED
+
+
+def test_unlock_failure_on_read_racing_rename_over_is_benign(h, monkeypatch):
+    """Seen in the lab: a rename onto the file being read made the server answer the read's unlock with
+    NLM4_STALE_FH, which Linux reports as ENOLCK."""
+    h.run('touch')
+    h.run('write')
+    read = h.dispatch('read')
+    target = name_of(read)
+    other = next(n for n in file_names(h) if n != target)
+    rename_over = dispatch_rename_over(h, monkeypatch, other, target)
+    read_msg = h.execute(read)
+    assert h.complete(rename_over, h.execute(rename_over)) is False
+    assert h.complete(read, unlock_failed(read_msg)) is False
+
+
+@pytest.mark.parametrize('action', ['stat', 'read', 'write', 'truncate', 'delete'])
+def test_stale_handle_racing_delete_is_benign(h, action):
+    h.run('write')
+    work = h.dispatch(action)
+    msg = h.execute(work)
+    delete = dispatch_for(h, 'delete', name_of(work))
+    h.complete(delete, h.execute(delete))
+    assert h.complete(work, estale(msg)) is False
+
+
+@pytest.mark.parametrize('action', ['stat', 'read', 'write', 'truncate', 'delete', 'rename'])
+@pytest.mark.parametrize('fail', [estale, unlock_failed])
+def test_stale_handle_without_race_is_critical(h, action, fail):
+    h.run('write')
+    work = h.dispatch(action)
+    assert h.complete(work, fail(h.execute(work))) is True
+
+
+def test_stale_handle_after_completed_rename_over_is_critical(h, monkeypatch):
+    h.run('touch')
+    h.run('write')
+    names = file_names(h)
+    rename_over = dispatch_rename_over(h, monkeypatch, names[0], names[1])
+    h.complete(rename_over, h.execute(rename_over))
+    read = dispatch_for(h, 'read', names[1])
+    assert read['data']['handles_quiet'] is True
+    assert h.complete(read, unlock_failed(h.execute(read))) is True
+
+
 def test_missing_file_is_detected_again_after_recreation(h):
     _, msg, critical = h.run('delete')
     assert msg['result'] == 'success' and not critical

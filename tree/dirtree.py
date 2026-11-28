@@ -263,6 +263,9 @@ class File(object):
         # incarnation, or while a removal was in flight (its order on the server is unknown), must not update it.
         self.ns_gen = 0  # bumped on every dispatched delete/rename of this name
         self.pending_removes = 0  # dispatched deletes/renames of this name still waiting for a response
+        # Removing the name or renaming another file over it makes open handles stale (ESTALE, NLM4_STALE_FH)
+        self.handle_gen = 0  # bumped on every dispatched operation that can invalidate handles of this name
+        self.pending_handle_ops = 0
 
     @property
     def name(self):
@@ -292,6 +295,7 @@ class File(object):
         empty; until a clean write completes in the new incarnation, its data is not verified."""
         self.ns_gen += 1
         self.pending_removes += 1
+        self.begin_replace()
         self.write_gen += 1  # in-flight reads may see the old or the new incarnation
         if self.pending_writes:
             self.write_overlap = True
@@ -300,10 +304,22 @@ class File(object):
 
     def end_remove(self):
         self.pending_removes = max(0, self.pending_removes - 1)
+        self.end_replace()
+
+    def begin_replace(self):
+        self.handle_gen += 1
+        self.pending_handle_ops += 1
+
+    def end_replace(self):
+        self.pending_handle_ops = max(0, self.pending_handle_ops - 1)
 
     @property
     def ns_quiet(self):
         return self.pending_removes == 0
+
+    @property
+    def handles_quiet(self):
+        return self.pending_handle_ops == 0
 
     def data_state(self):
         return {'data_pattern': self.data_pattern, 'chunk_size': self.data_pattern_len,

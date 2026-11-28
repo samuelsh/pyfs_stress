@@ -64,6 +64,10 @@ def response_action(logger, incoming_message, dir_tree, request):
         _, source = _lookup(dir_tree, request['target'])
         if source is not None:
             source.end_remove()
+    if action == 'rename_exist':
+        _, dest = _lookup(dir_tree, request['rename_dest'])
+        if dest is not None:
+            dest.end_replace()
     return bool(critical)
 
 
@@ -236,15 +240,18 @@ BENIGN_ERRORS = {
     'mkdir':        {error_codes.NO_TARGET, errno.EEXIST},
     'touch':        {error_codes.NO_TARGET, errno.EEXIST, error_codes.MAX_DIR_SIZE},
     'list':         {error_codes.NO_TARGET, errno.EEXIST},
-    'stat':         {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE},
-    'read':         {error_codes.NO_TARGET, errno.EEXIST, error_codes.ZERO_SIZE, errno.ESTALE,
-                     error_codes.LOCK_CONTENTION},
-    'write':        {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE, errno.EAGAIN, error_codes.LOCK_CONTENTION},
-    'delete':       {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE},
-    'rename':       {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE},
-    'rename_exist': {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE, error_codes.SAMEFILE},
-    'truncate':     {error_codes.NO_TARGET, errno.EEXIST, errno.ESTALE, errno.EAGAIN},
+    'stat':         {error_codes.NO_TARGET, errno.EEXIST},
+    'read':         {error_codes.NO_TARGET, errno.EEXIST, error_codes.ZERO_SIZE, error_codes.LOCK_CONTENTION},
+    'write':        {error_codes.NO_TARGET, errno.EEXIST, errno.EAGAIN, error_codes.LOCK_CONTENTION},
+    'delete':       {error_codes.NO_TARGET, errno.EEXIST},
+    'rename':       {error_codes.NO_TARGET, errno.EEXIST},
+    'rename_exist': {error_codes.NO_TARGET, errno.EEXIST, error_codes.SAMEFILE},
+    'truncate':     {error_codes.NO_TARGET, errno.EEXIST, errno.EAGAIN},
 }
+
+# Expected only when a delete/rename of the file, or a rename over it, raced the operation (RFC 1813: NFS3ERR_STALE
+# and NLM4_STALE_FH mean the file was removed). Otherwise the server invalidated a handle it should not have.
+STALE_HANDLE_ERRORS = {errno.ESTALE, error_codes.UNLOCK_FAILED}
 
 
 def _settle_failed_mutation(action, dir_tree, request):
@@ -285,10 +292,18 @@ def _check_enoent(logger, incoming_message, dir_tree, request):
     return False
 
 
-def _touch_raced_removal(dir_tree, request):
-    """touch creates the file and then writes to it; a delete/rename of the name in between makes the handle stale."""
-    _, f = _lookup(dir_tree, request['target'])
-    return f is None or not _same_incarnation(f, request) or f.pending_removes > 0
+def _handles_raced(dir_tree, request, target_key='target', prefix=''):
+    """True if a handle-invalidating operation on the file was in flight at dispatch or was dispatched since."""
+    if prefix + 'hgen' not in request:
+        return False
+    _, f = _lookup(dir_tree, request[target_key])
+    return f is None or not request.get(prefix + 'handles_quiet') or request[prefix + 'hgen'] != f.handle_gen
+
+
+def _stale_handle_raced(dir_tree, request):
+    if _handles_raced(dir_tree, request):
+        return True
+    return 'rename_dest' in request and _handles_raced(dir_tree, request, 'rename_dest', 'dst_')
 
 
 def handle_failure(logger, incoming_message, dir_tree, request):
@@ -297,9 +312,12 @@ def handle_failure(logger, incoming_message, dir_tree, request):
     _settle_failed_mutation(action, dir_tree, request)
     if code in BENIGN_ERRORS.get(action, set()):
         return False
-    if action == 'touch' and code == errno.ESTALE and _touch_raced_removal(dir_tree, request):
-        logger.debug(f"Touch of {request['target']} raced a delete/rename: {incoming_message['error_message']}")
-        return False
+    if code in STALE_HANDLE_ERRORS:
+        if _stale_handle_raced(dir_tree, request):
+            logger.debug(f"{action} of {request['target']} raced a delete/rename: {incoming_message['error_message']}")
+            return False
+        logger.error(f"Stale file handle without a racing delete/rename: {action} {request['target']}")
+        return generic_error_handler(logger, incoming_message)
     if code == errno.ENOENT and action != 'mkdir':
         return _check_enoent(logger, incoming_message, dir_tree, request)
     return generic_error_handler(logger, incoming_message)
