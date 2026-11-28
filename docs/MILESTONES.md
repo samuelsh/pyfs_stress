@@ -293,7 +293,11 @@ files.
       destination half written. It now calls `os.rename`, so a failure
       changes nothing, and a non-hot destination keeps its data, size and
       verifiability. The fallback also hid `ETXTBSY` (see the rename
-      atomicity item in M6).
+      atomicity item in M6). Lab (19:53, `logs/run31` holds the 18:47
+      run; with `EAGAIN` critical and the 0.1 read floor): 11,610
+      operations, 0 critical errors, 962 verified reads of 2,029 (0.47),
+      inode checked 2,877 times and size 4,117, 0 `ETXTBSY`, 0 suspected
+      lost truncates.
 
 ---
 
