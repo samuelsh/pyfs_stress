@@ -418,7 +418,9 @@ architecture review (Nov 28), not started.
       by the end of a 180 s run, the oldest dispatched at 10:17:25. They
       stay under the 300 s deadline, so nothing reports them. Check the
       client logs for which side hangs, and consider reporting jobs still
-      in flight at shutdown.
+      in flight at shutdown. Not seen in the 10:28 rerun (11,568 operations,
+      0 critical errors, 8 `rename_dir`s, 5 `rmdir`s); the jobs without a
+      result there were all sent in the last 38 s.
 - [x] **False hash mismatch: a mutation in flight follows the inode through
       renames (lab, 10:17).** A truncate on a hot file took 88 s. While
       it ran, the file was renamed and then moved over another name; a
