@@ -276,10 +276,17 @@ files.
 - [ ] `min_verified_read_ratio` stays 0.05 globally: `workload1` is 55%
       touch and 5% reads, so most of its reads are of never-written files.
       For `iops_rw` on the lab cluster, 0.25 in `server/config.json` leaves 2x margin.
-- [ ] Reads on non-hot files are still skipped after conservative settling:
+- [x] Reads on non-hot files are still skipped after conservative settling:
       a failed `rename_exist` (e.g. `ENOENT` on a deleted source) marks the
       untouched destination unverifiable until its next clean write. On
       non-hot files this can be exact.
+      Done. The client used `shutil.move`, which falls back to copying the
+      source over the destination in place (then deleting the source) when
+      `rename` fails, and reports success; a failed copy could leave the
+      destination half written. It now calls `os.rename`, so a failure
+      changes nothing, and a non-hot destination keeps its data, size and
+      verifiability. The fallback also hid `ETXTBSY` (see the rename
+      atomicity item in M6).
 
 ---
 
@@ -461,8 +468,10 @@ architecture review (Nov 28), not started.
       the time. The 15:59 run hit it again, 2 s in: a `read` got `ENOENT`
       while a cross-directory `rename_exist` onto the file was in flight.
       `ENOENT` on a name is no longer critical when a rename over it was
-      in flight or dispatched since. `ETXTBSY` on `rename_exist` would
-      still be reported; not seen in stress runs so far. A forced unmount
+      in flight or dispatched since. `ETXTBSY` on `rename_exist` was never
+      seen in stress runs because `shutil.move` turned it into an in-place
+      copy; with `os.rename` it is expected on hot destinations (open on a
+      client) and critical on others. A forced unmount
       also kills in-flight calls on every mount sharing the NFS client
       (same server address, export and options), which surfaced as errno
       512 (`ERESTARTSYS`) when the reproducer overlapped a run's cleanup.

@@ -126,8 +126,9 @@ name leaves both it and the file its old inode was renamed to unverified. The de
 everything and is stricter than what customers usually run.
 
 A rename over a file that is open on the renaming client is not atomic on Linux NFS clients: the client
-first renames the target to `.nfsXXXX`, so other mounts can briefly get `ENOENT` for the name. Such errors
-are not counted when a rename over the name was in flight. `tools/rename_atomicity.py MOUNT_A MOUNT_B
+first renames the target to `.nfsXXXX`, so other mounts can briefly get `ENOENT` for the name, and a rename
+onto a target it is still silly-renaming fails with `ETXTBSY`. Such errors are not counted when a rename over
+the name was in flight, or when the target is a hot file. `tools/rename_atomicity.py MOUNT_A MOUNT_B
 --hold` shows the window on any two mounts.
 
 ### Exit codes

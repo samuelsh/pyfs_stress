@@ -1,7 +1,6 @@
 import xxhash
 import os
 import random
-import shutil
 import errno
 import fcntl
 import struct
@@ -262,7 +261,8 @@ def rename_exist(mount_point, incoming_data, **kwargs):
     dst_path = incoming_data['rename_dest']
     if os.path.basename(src_path) == os.path.basename(dst_path):
         raise DynamoException(error_codes.SAMEFILE, "Error: Trying to move file into itself.", src_path)
-    shutil.move(mount_point + src_path, kwargs['dst_mount_point'] + dst_path)
+    # not shutil.move: when rename fails it copies over the destination in place, which is no rename at all
+    os.rename(mount_point + src_path, kwargs['dst_mount_point'] + dst_path)
     outgoing_data['rename_source'] = src_path
     outgoing_data['rename_dest'] = dst_path
     outgoing_data['uuid'] = incoming_data['uuid']

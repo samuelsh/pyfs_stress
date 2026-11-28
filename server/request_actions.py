@@ -256,6 +256,8 @@ def rename_exist_request(logger, dir_tree, **kwargs):
     data['dst_ns_gen'] = dst_file.ns_gen
     data['dst_ns_quiet'] = dst_file.ns_quiet  # the server resolves both names, so a stale cache cannot misdirect it
     _record_handles(data, dst_file, prefix='dst_', replaces=True)
+    data['dst_exclusive'] = not dst_file.contended  # nothing else has it open
+    data['dst_verifiable'] = dst_file.verifiable
     dst_file.begin_write()
     data['tid'] = src_file_to_rename.tid
     data['target'] = target

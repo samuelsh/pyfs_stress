@@ -816,6 +816,38 @@ def test_unlock_failure_on_read_racing_rename_over_is_benign(h, monkeypatch):
     assert h.complete(read, unlock_failed(read_msg)) is False
 
 
+@pytest.mark.parametrize('verifiable', [True, False])
+def test_a_failed_rename_over_leaves_an_exclusive_destination_as_it_was(plain, monkeypatch, verifiable):
+    [written] = [f for f in plain.only_dir()._files if f.data_pattern_len]
+    removed = next(n for n in file_names(plain) if n != written.name)
+    pin(plain, monkeypatch, removed)
+    plain.run('delete')
+    written.verifiable = verifiable
+    rename_over = dispatch_rename_over(plain, monkeypatch, removed, written.name)
+    msg = plain.execute(rename_over)
+    assert msg['error_code'] == errno.ENOENT and plain.complete(rename_over, msg) is False
+    pin(plain, monkeypatch, written.name)
+    read = plain.dispatch('read')
+    assert read['data']['verify_data'] is verifiable and read['data']['expect_size'] is not None
+    assert plain.complete(read, plain.execute(read)) is False
+
+
+@pytest.mark.parametrize('hot', [True, False])
+def test_etxtbsy_on_rename_over_is_expected_only_on_a_hot_destination(plain, monkeypatch, hot):
+    src, dst = file_names(plain)[:2]
+    plain.only_dir().get_file_by_name(dst).contended = hot
+    rename_over = dispatch_rename_over(plain, monkeypatch, src, dst)
+
+    def busy(*args):
+        raise OSError(errno.ETXTBSY, os.strerror(errno.ETXTBSY))
+    with monkeypatch.context() as m:
+        m.setattr(os, 'rename', busy)
+        msg = plain.execute(rename_over)
+    assert msg['error_code'] == errno.ETXTBSY
+    assert os.path.exists(plain.path_of(rename_over['data']['rename_source'])), "a failed rename must not copy"
+    assert plain.complete(rename_over, msg) is (not hot)
+
+
 @pytest.mark.parametrize('action', ['stat', 'read', 'write', 'truncate', 'delete'])
 def test_stale_handle_racing_delete_is_benign(h, action):
     h.run('write')

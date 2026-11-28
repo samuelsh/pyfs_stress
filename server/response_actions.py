@@ -399,12 +399,16 @@ STALE_HANDLE_ERRORS = {errno.ESTALE, error_codes.UNLOCK_FAILED}
 
 
 def _settle_failed_mutation(action, dir_tree, request):
-    """A failed data mutation may have partially applied, so the affected file can't be verified until the next
-    clean write."""
+    """A failed write or truncate may have partially applied, so the file can't be verified until the next clean
+    write. A failed rename changes nothing, so a destination nothing else touched is left as it was."""
     if action in ('write', 'truncate'):
         _, f = _lookup(dir_tree, request['target'])
     elif action == 'rename_exist':
         _, f = _lookup(dir_tree, request['rename_dest'])
+        if f is not None and request.get('dst_exclusive'):
+            f.end_write(True)
+            f.verifiable = f.verifiable and request['dst_verifiable']
+            return
     else:
         return
     if f is not None:
@@ -467,6 +471,10 @@ def handle_failure(logger, incoming_message, dir_tree, request):
             f.ondisk, f.size_known = None, False  # it may have created the file before failing
             f.name_changed_at = dirtree.clock()
     if code in BENIGN_ERRORS.get(action, set()):
+        return False
+    # Linux NFS clients refuse to replace a target they are already silly-renaming (tools/rename_atomicity.py --hold);
+    # only a hot target is open on a client while the rename runs
+    if action == 'rename_exist' and code == errno.ETXTBSY and not request.get('dst_exclusive'):
         return False
     if action == 'rmdir' and code in (errno.ENOTEMPTY, errno.EEXIST):  # POSIX allows either
         if request.get('verify_empty'):
