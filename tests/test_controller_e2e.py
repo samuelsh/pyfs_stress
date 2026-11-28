@@ -25,13 +25,14 @@ from locking import FLock  # noqa: E402
 from server import async_controller  # noqa: E402
 from server.async_controller import AsyncControllerServer, Controller, Job  # noqa: E402
 from server.collector import Collector  # noqa: E402
-from server.response_actions import involved_files  # noqa: E402
-from tree.dirtree import DirTree  # noqa: E402
+from server.response_actions import involved  # noqa: E402
+from tree import dirtree  # noqa: E402
+from tree.dirtree import DirTree, Directory, File  # noqa: E402
 
 WORKLOAD = {
     "io_types": {"sequential": 100},
-    "file_ops": {"mkdir": 5, "list": 5, "delete": 5, "touch": 20, "stat": 5, "read": 20, "rename": 5,
-                 "rename_exist": 5, "write": 25, "truncate": 5},
+    "file_ops": {"mkdir": 5, "list": 5, "delete": 5, "touch": 15, "stat": 5, "read": 20, "rename": 5,
+                 "rename_exist": 5, "rename_dir": 5, "write": 25, "truncate": 5},
 }
 
 
@@ -147,12 +148,14 @@ def test_server_thread_forwards_every_message_and_stops():
 def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkeypatch, contended_op_ratio):
     overlapped = []
 
-    def checked_involved_files(dir_tree, request):
-        files = involved_files(dir_tree, request)
-        overlapped.extend(f for f in files if f.busy and not f.contended)
-        return files
+    def checked_involved(dir_tree, request):
+        held = involved(dir_tree, request)
+        overlapped.extend(f for f in held if isinstance(f, File) and f.busy and not f.contended)
+        # only a directory's own rename may start while it is locked
+        overlapped.extend(d for d in held if isinstance(d, Directory) and d.locked and d.path != request['target'])
+        return held
 
-    monkeypatch.setattr(async_controller, 'involved_files', checked_involved_files)
+    monkeypatch.setattr(async_controller, 'involved', checked_involved)
     controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=4, strict=False,
                                                                         contended_op_ratio=contended_op_ratio)
     try:
@@ -168,13 +171,18 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     checks = controller.dir_tree.read_checks
     assert checks['verified'] > 0
     assert sum(checks.values()) == controller.test_stats['success']['read']
-    assert not overlapped, "an exclusive file was dispatched while another job on it was in flight"
-    directories = controller.dir_tree.active
-    assert any(d.hot for d in directories) == bool(contended_op_ratio)
+    assert not overlapped, "a job was dispatched on an exclusive file or under a directory being renamed"
+    assert controller.test_stats['success']['rename_dir'] > 0
+    assert any(d.hot for d in controller.dir_tree.active) == bool(contended_op_ratio)
     pending = [job for work in controller.client_workers.values() for job in work.values()]
-    held = sum(f.busy for d in directories for f in d.files_dict.values())
-    # the stop can catch one built but undispatched job, holding at most two files
-    assert 0 <= held - sum(len(job.files) for job in pending) <= 2, "busy counts leaked"
+    directories = all_dirs(controller.dir_tree.root)
+    held = sum(d.busy + sum(f.busy for f in d.files_dict.values()) for d in directories)
+    # the stop can catch one built but undispatched job
+    assert 0 <= held - sum(len(job.held) for job in pending) <= 2 + 2 * dirtree.MAX_DIR_DEPTH, "busy counts leaked"
+
+
+def all_dirs(d):
+    return [d] + [x for c in d.children.values() for x in all_dirs(c)]
 
 
 def _controller_with_workers(workers, deadline=300):

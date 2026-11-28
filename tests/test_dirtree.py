@@ -32,6 +32,26 @@ def test_dir_is_not_picked_before_mkdir_succeeds():
     assert dt.get_random_dir() is d
 
 
+def test_dir_is_renamed_only_after_the_jobs_beneath_it_drain():
+    dt = DirTree()
+    parent = dt.new_dir()
+    dt.activate(parent)
+    child = Directory(dt.file_names, parent=parent)
+    parent.children[child.name] = child
+    dt.activate(child)
+    dt.active.remove(child)  # only parent can be picked
+    parent.busy = 1  # e.g. a write in child holds child and parent
+    assert dt.dir_to_rename() is None
+    assert parent.locked and child.blocked
+    assert dt.get_random_dir() is None and dt.new_dir().parent is dt.root
+    parent.busy = 0
+    assert dt.dir_to_rename() is parent
+    old_path = child.path
+    parent.rename('renamed')
+    assert child.path == '/renamed/' + child.name and dt.get_dir(child.path) is child
+    assert dt.get_dir(old_path) is None
+
+
 def test_retired_dir_is_forgotten_but_its_subdirs_still_resolve():
     dt = DirTree()
     parent = dt.new_dir()

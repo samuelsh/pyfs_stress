@@ -23,6 +23,7 @@ def request_action(action, logger, dir_tree, **kwargs):
         "write": write_request,
         "rename": rename_request,
         "rename_exist": rename_exist_request,
+        "rename_dir": rename_dir_request,
         "truncate": truncate_request
     }[action](logger, dir_tree, **kwargs)
 
@@ -226,6 +227,14 @@ def rename_exist_request(logger, dir_tree, **kwargs):
     data['uuid'] = uuid
     data['rename_source'] = target
     return data
+
+
+def rename_dir_request(logger, dir_tree, **kwargs):
+    rdir = dir_tree.dir_to_rename()
+    if not rdir:
+        return None
+    return {'target': rdir.path, 'new_name': shell_utils.StringUtils.get_random_string_nospec(64),
+            'verify_exists': rdir.ondisk}
 
 
 def truncate_request(logger, dir_tree, **kwargs):

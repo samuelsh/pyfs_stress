@@ -30,10 +30,20 @@ def _lookup(dir_tree, target):
     return directory, directory.get_file_by_name(file_name)
 
 
-def involved_files(dir_tree, request):
-    """Tracked files a request operates on (a rename over an existing file involves both)."""
-    targets = [request['target']] + ([request['rename_dest']] if 'rename_source' in request else [])
-    return [f for f in (_lookup(dir_tree, t)[1] for t in targets) if f is not None]
+def involved(dir_tree, request):
+    """Tracked files and directories a request holds busy: the files it operates on (a rename over an existing file
+    involves both) and every directory on their paths, so a directory is only renamed with nothing in flight
+    beneath it."""
+    held = []
+    for target in [request['target']] + ([request['rename_dest']] if 'rename_source' in request else []):
+        directory = dir_tree.get_dir(target)
+        if directory is None:
+            directory, f = _lookup(dir_tree, target)
+            if f is not None:
+                held.append(f)
+        if directory is not None:
+            held.extend(directory.chain())
+    return held
 
 
 def generic_error_handler(logger, incoming_message):
@@ -57,10 +67,13 @@ REMOVING_ACTIONS = ('delete', 'rename', 'rename_exist')
 def response_action(logger, incoming_message, dir_tree, request):
     """Process a client response message. Returns True if a critical (unexpected) error was detected."""
     action = incoming_message['action']
+    renamed_dir = dir_tree.get_dir(request['target']) if action == 'rename_dir' else None
     if incoming_message['result'] == 'success':
         critical = SUCCESS_HANDLERS[action](logger, incoming_message, dir_tree, request)
     else:
         critical = handle_failure(logger, incoming_message, dir_tree, request)
+    if renamed_dir is not None:
+        renamed_dir.locked = False
     if action in REMOVING_ACTIONS:
         _, source = _lookup(dir_tree, request['target'])
         if source is not None:
@@ -222,6 +235,16 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
     return False
 
 
+def rename_dir_success(logger, incoming_message, dir_tree, request):
+    """Nothing beneath the directory was in flight, so every file under it is expected at the new path as it was."""
+    rdir = dir_tree.get_dir(request['target'])
+    if rdir is None:
+        return False
+    rdir.rename(request['new_name'])
+    logger.debug(f"Directory {request['target']} is renamed to {rdir.path}")
+    return False
+
+
 SUCCESS_HANDLERS = {
     'mkdir': mkdir_success,
     'touch': touch_success,
@@ -232,6 +255,7 @@ SUCCESS_HANDLERS = {
     'delete': delete_success,
     'rename': rename_success,
     'rename_exist': rename_exist_success,
+    'rename_dir': rename_dir_success,
     'truncate': truncate_success,
 }
 
@@ -245,6 +269,7 @@ BENIGN_ERRORS = {
     'delete':       {error_codes.NO_TARGET, errno.EEXIST},
     'rename':       {error_codes.NO_TARGET, errno.EEXIST},
     'rename_exist': {error_codes.NO_TARGET, errno.EEXIST, error_codes.SAMEFILE},
+    'rename_dir':   set(),
     'truncate':     {error_codes.NO_TARGET, errno.EEXIST, errno.EAGAIN},
 }
 
@@ -268,16 +293,16 @@ def _settle_failed_mutation(action, dir_tree, request):
 
 def _check_enoent(logger, incoming_message, dir_tree, request):
     action = incoming_message['action']
-    if action == 'list':
+    if action in ('list', 'rename_dir'):
         node, f = dir_tree.get_dir(request['target']), None
     else:
         node, f = _lookup(dir_tree, request['target'])
     if node is None:
         logger.debug(f"Result verify OK: directory of {request['target']} is no longer tracked")
         return False
-    # Directories are never removed from disk, so ENOENT on a synced directory is always unexpected.
-    # touch creates the file, so its ENOENT is about the directory too.
-    if action in ('list', 'touch'):
+    # Directories are never removed from disk, and are only renamed with nothing in flight beneath them, so ENOENT
+    # on a synced directory is always unexpected. touch creates the file, so its ENOENT is about the directory too.
+    if action in ('list', 'touch', 'rename_dir'):
         if request.get('verify_exists'):
             logger.error(f"Result Verify FAILED: {action} got ENOENT on {request['target']}, "
                          f"but the directory is on disk")

@@ -37,6 +37,7 @@ class DirTree(object):
         self.root = Directory(self.file_names)
         self.root.ondisk = True
         self.active = []  # created on disk and not retired: these take file operations
+        self._draining = None  # locked for a rename, waiting for the jobs beneath it to finish
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
         self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
@@ -50,7 +51,7 @@ class DirTree(object):
         create. None once enough directories are active."""
         if len(self.active) > MAX_ACTIVE_DIRS:
             return None
-        parent = random.choice([self.root] + [d for d in self.active if d.depth < MAX_DIR_DEPTH])
+        parent = random.choice([self.root] + [d for d in self.active if d.depth < MAX_DIR_DEPTH and not d.blocked])
         d = Directory(self.file_names, self.contended_op_ratio, parent=parent)
         parent.children[d.name] = d
         return d
@@ -78,7 +79,30 @@ class DirTree(object):
         d.hot = []
 
     def get_random_dir(self):
-        return random.choice(self.active) if self.active else None
+        """A random active directory that may take new operations, or None."""
+        if not self.active:
+            return None
+        d = random.choice(self.active)
+        return None if d.blocked else d
+
+    def dir_to_rename(self):
+        """An active directory with nothing in flight beneath it, or None. The pick is locked at once so nothing new
+        starts beneath it; later calls return None until its jobs have drained, then return it. The caller unlocks
+        it when the rename's result is processed."""
+        if self._draining is None:
+            d = self.get_random_dir()
+            if d is None:
+                return None
+            d.locked = True
+            self._draining = d
+        d = self._draining
+        if d.busy:
+            return None
+        self._draining = None
+        if d.retired:  # its last touches filled it up while draining
+            d.locked = False
+            return None
+        return d
 
 
 class Directory(object):
@@ -91,6 +115,8 @@ class Directory(object):
         self._name = StringUtils.get_random_string_nospec(64) if parent else ''
         self.ondisk = False
         self.retired = False
+        self.busy = 0  # dispatched jobs on this directory or anything beneath it that have no result yet
+        self.locked = False  # a rename of this directory is draining or in flight
         self.size = 0
         self.files_dict = {}
         self._files = []  # files_dict's values, for O(1) random picks; File.slot is the index
@@ -107,6 +133,24 @@ class Directory(object):
     @property
     def depth(self):
         return self.parent.depth + 1 if self.parent else 0
+
+    @property
+    def blocked(self):
+        """A rename of this directory or one above it is pending: nothing new may start beneath it."""
+        return self.locked or (self.parent is not None and self.parent.blocked)
+
+    def chain(self):
+        """This directory and its ancestors, without the root."""
+        d, chain = self, []
+        while d.parent is not None:
+            chain.append(d)
+            d = d.parent
+        return chain
+
+    def rename(self, new_name):
+        del self.parent.children[self._name]
+        self._name = new_name
+        self.parent.children[new_name] = self
 
     def _add(self, f):
         old = self.files_dict.get(name_hash(f.name))

@@ -512,6 +512,28 @@ def test_rename_exist_destination_comes_from_destination_dir(tmp_path):
         assert harness.dir_tree.get_dir(dst_dir).get_file_by_name(dst_name) is not None
 
 
+def test_data_follows_a_directory_rename(h):
+    write, _, _ = h.run('write')
+    old_path = write['data']['target']
+    rename, msg, critical = h.run('rename_dir')
+    assert msg['result'] == 'success' and not critical
+    assert not h.only_dir().locked
+    assert not os.path.exists(h.path_of(old_path))
+    read = h.dispatch('read')
+    assert read['data']['target'] != old_path and read['data']['verify_data'] is True
+    assert h.complete(read, h.execute(read)) is False
+    assert h.dir_tree.read_checks['verified'] == 1
+    corrupt(h, read)
+    assert h.complete(read, h.execute(read)) is True
+
+
+def test_enoent_on_directory_rename_is_detected(h):
+    work = h.dispatch('rename_dir')
+    os.rename(h.path_of(work['data']['target']), h.path_of('/elsewhere'))
+    assert h.complete(work, h.execute(work)) is True
+    assert not h.only_dir().locked
+
+
 def test_operations_work_in_nested_directories(tmp_path):
     harness = Harness(str(tmp_path))
     while not any(d.depth > 1 for d in harness.dir_tree.active):
@@ -519,8 +541,8 @@ def test_operations_work_in_nested_directories(tmp_path):
         assert msg['result'] == 'success' and not critical
     for d in harness.dir_tree.active:
         assert os.path.isdir(harness.path_of(d.path))
-    for action in ['touch'] * 20 + ['write', 'read', 'stat', 'truncate', 'rename', 'rename_exist', 'list',
-                                    'delete'] * 20:
+    for action in ['touch'] * 20 + ['write', 'read', 'stat', 'truncate', 'rename', 'rename_exist', 'rename_dir',
+                                    'list', 'delete'] * 20:
         work = harness.dispatch(action)
         msg = harness.execute(work)
         assert harness.complete(work, msg) is False, msg

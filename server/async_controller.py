@@ -15,7 +15,7 @@ from logger import server_logger
 from server import helpers
 from server.collector import Collector
 from server.request_actions import request_action
-from server.response_actions import involved_files, response_action
+from server.response_actions import involved, response_action
 
 MAX_DIR_SIZE = 128 * 1024
 POLL_TIMEOUT_MS = 10
@@ -46,10 +46,10 @@ def load_workload(name):
 
 
 class Job(object):
-    def __init__(self, work, files=()):
+    def __init__(self, work, held=()):
         self.id = uuid.uuid4().hex
         self.work = work
-        self.files = files  # tracked files held busy until the result is processed
+        self.held = held  # tracked files and directories held busy until the result is processed
         self.sent_at = None
 
 
@@ -84,6 +84,7 @@ class Controller(object):
                 'delete': 0,
                 'rename': 0,
                 'rename_exist': 0,
+                'rename_dir': 0,
                 'truncate': 0
 
             }, 'failed': {
@@ -97,6 +98,7 @@ class Controller(object):
                 'delete': 0,
                 'rename': 0,
                 'rename_exist': 0,
+                'rename_dir': 0,
                 'truncate': 0
 
             }}
@@ -164,9 +166,9 @@ class Controller(object):
             request_data = request_action(action, self.logger, self._dir_tree, io_type=io_type)
             if not request_data:
                 continue
-            job = Job({'action': action, 'data': request_data}, involved_files(self._dir_tree, request_data))
-            for f in job.files:
-                f.busy += 1
+            job = Job({'action': action, 'data': request_data}, involved(self._dir_tree, request_data))
+            for x in job.held:
+                x.busy += 1
             if self._journal:
                 self._journal.record(job.id, action, request_data)
             yield job
@@ -258,8 +260,8 @@ class Controller(object):
         except Exception:
             self.logger.exception(f"[{worker_id}]: failed to process result of job {job.id}: {formatted_message}")
             is_critical = True
-        for f in job.files:
-            f.busy -= 1
+        for x in job.held:
+            x.busy -= 1
         if is_critical:
             self._record_critical()
 

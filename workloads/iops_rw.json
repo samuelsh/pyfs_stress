@@ -12,7 +12,8 @@
         "read": 20,
         "rename": 5,
         "rename_exist": 2,
-        "write": 45,
+        "rename_dir": 1,
+        "write": 44,
         "truncate": 5
   }
 }

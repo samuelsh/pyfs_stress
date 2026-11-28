@@ -130,6 +130,7 @@ def response_action(action, mount_point, incoming_data, **kwargs):
         "write": write,
         "rename": rename,
         "rename_exist": rename_exist,
+        "rename_dir": rename_dir,
         "truncate": truncate
     }[action](mount_point, incoming_data, **kwargs)
 
@@ -264,6 +265,13 @@ def rename_exist(mount_point, incoming_data, **kwargs):
     outgoing_data['uuid'] = incoming_data['uuid']
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data
+
+
+def rename_dir(mount_point, incoming_data, **kwargs):
+    target = incoming_data['target']
+    os.rename(mount_point + target,
+              '/'.join([kwargs['dst_mount_point'] + os.path.dirname(target), incoming_data['new_name']]))
+    return {}
 
 
 def truncate(mount_point, incoming_data, **kwargs):
