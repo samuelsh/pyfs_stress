@@ -26,7 +26,10 @@ Useful for anyone developing a new filesystem or testing an existing one.
 - Client warnings and errors forwarded live to the controller over PUB/SUB; per-client DEBUG logs are
   copied to `logs/clients/<client>/` at the end of the run
 - Configurable workloads and weighted operation profiles (JSON)
-- Reproducible runs via `--seed` and operation journaling (JSONL)
+- Operation journal (`logs/journal_<timestamp>.jsonl`): every request, result and re-queued job, with
+  millisecond timestamps. `--seed` fixes the controller's names and operation choices, but a run is
+  not replayable from it alone: the order results arrive in and the clients' own random choices
+  (offsets, chunk sizes) still differ between runs
 - Fail-fast mode via `--strict`
 
 ## Architecture
@@ -110,7 +113,7 @@ optional arguments:
   --tenants             Enable multi-tenancy
   -m, --mtype           Mount type (default: nfs3)
   -l, --locking         Locking type (default: native)
-  --seed                Random seed for reproducibility
+  --seed                Random seed for the controller's choices (logged at startup)
   --strict              Fail fast on first unexpected filesystem error
   --duration            Stop the run after this many seconds
   --lookupcache         NFS lookup cache mode (default: none)
@@ -136,7 +139,7 @@ the name was in flight, or when the target is a hot file. `tools/rename_atomicit
 | Code | Meaning |
 |------|---------|
 | `0` | Run finished with no critical errors |
-| `1` | Critical errors detected (data corruption, unexpected `ENOENT`, unexpected error codes, hung jobs), or too few reads verified |
+| `1` | Critical errors detected (data corruption, unexpected `ENOENT`, unexpected error codes, hung jobs, a client deployed from another protocol version), or too few reads verified |
 | `2` | Controller crashed or exited abnormally |
 | `130` | Interrupted with Ctrl+C |
 

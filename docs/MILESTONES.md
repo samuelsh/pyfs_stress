@@ -13,7 +13,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M2 Clean shutdown, strict pass/fail | Done; smoke-tested on the lab cluster |
 | M3 Process/thread model, config propagation | Done |
 | M4 Application (Redis) locking | Dropped |
-| M5 State hygiene, cleanup, reproducibility | Partially done |
+| M5 State hygiene, cleanup, reproducibility | Done except offline bundle and a cluster-side hang |
 | M6 Metadata direction | Open |
 | M7 Hard links and symlinks | Planned |
 
@@ -331,29 +331,41 @@ files.
       on the cluster (no hung-task report in `dmesg` on the lab cluster).
 - [x] `_nids` bookkeeping and `get_random_dir_files()`: removed with the
       directory tree (M6).
-- [~] Remove dead code: done for `server/controller.py`, the CSV writer
-      queue, `rpc/` and the `treelib`, `rpyc`, `redis` and `argparse`
+- [x] Remove dead code: `server/controller.py`, the CSV writer queue,
+      `rpc/` and the `treelib`, `rpyc`, `redis` and `argparse`
       requirements. Dependencies are pinned to major-version ranges (exact
       pins would break the Python 3.9 CI job, e.g. pytest 9 needs 3.10).
-      `build_recursive_tree` and `read_direct`/`write_direct` are gone too.
-      Open: `server/CSVWriter.py`.
-- [ ] Journal: record results as well as requests, millisecond timestamps,
-      mark re-queued jobs. Document that `--seed` does not make runs
-      reproducible on its own (async timing, unseeded client choices).
-- [ ] Replace `TestSeedLogic` (tests Python's `random`, not our code).
-- [ ] Replace the 100 ms dispatch sleep (`async_controller.py`) with a
-      blocking read of the result queue with a timeout. Not the limit on
-      lab today, but on a fast filesystem it caps each worker at ~40
-      ops/s (local benchmark: 6,400 ops/s at 32 workers with a 1 ms sleep).
-- [ ] Protocol version in the client's `connect` message; the controller
-      rejects a mismatch.
-- [ ] Per-result overhead: pretty-printed DEBUG line per result, journal
-      flush per job, `strptime` per result for `creation_time`/`modify_time`
-      that verification no longer uses.
+      `build_recursive_tree` and `read_direct`/`write_direct` are gone too,
+      and so are `server/CSVWriter.py`, `messages_queue/` (neither was
+      imported) and the files' unused `creation_time`/`modify_time`.
+- [x] Journal: records each result (listing names as a count) and each job
+      re-queued after a disconnect, besides requests; every line has an
+      `event` field and a millisecond timestamp. The README says `--seed`
+      fixes the controller's names and choices but does not make a run
+      replayable (result order and the clients' own random choices vary).
+- [x] Replaced `TestSeedLogic` with a test that `run_controller` seeds
+      before the tree draws names: the same seed gives the same directory
+      and file names and choices, another seed different ones.
+- [x] The 100 ms dispatch sleep is gone: when every worker is full the
+      controller blocks on the result queue (up to 100 ms, so stop and job
+      deadlines are still checked) and dispatches as soon as a result frees
+      a worker. Local e2e harness, 8 fake workers x 4 jobs: 243 -> 1,899
+      ops/s; one worker with one job at a time: 10 -> hundreds per second
+      (test). The local test suite went from ~16 s to ~7 s.
+- [x] Protocol version (`config.PROTOCOL_VERSION`) in the client's
+      `connect` message; a worker from another version is logged, counted
+      as a critical error and gets no work.
+- [x] Per-result overhead measured (µs per result): DEBUG line 7-10,
+      journal line 5.8 (3.5 without the flush), pretty string 1.6,
+      `strptime` 3.4. Removed the `strptime` (it fed only the unused
+      timestamps). Kept the DEBUG line (`tools/find_lost_truncates.py`
+      reads it) and the flush (a crashed controller keeps its journal).
+      At ~15 µs per result the controller is far from the limit.
 - [ ] Deployment does `pip install` from the internet on every client and
       run: build a self-contained bundle once, for isolated lab networks.
-- [ ] README: on macOS run the controller with `TZ=` set (with `TZ` unset
-      `time.localtime` costs ~120 µs, capping the controller near 900 ops/s).
+- [x] README note on running the macOS controller with `TZ=` set: dropped.
+      Not reproduced: `time.localtime` costs ~0.3 µs with `TZ` unset or set
+      (Python 3.13, macOS 26).
 
 ---
 
