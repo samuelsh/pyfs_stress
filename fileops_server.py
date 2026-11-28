@@ -108,13 +108,24 @@ def load_config():
     return test_config
 
 
+# Client processes are found through the process group of the Python process running dynamo_starter: pool workers
+# started by forkserver do not carry its name, and matching on "dynamo" alone also hits anything run from the client
+# directory (e.g. a controller using the client venv). When the controller host is also a client, the controller's own
+# ssh launcher carries the starter command line too, so the executable must be Python. "-ww": without it ps cuts
+# command lines at $COLUMNS.
+STARTER_MATCH = "tolower($2) ~ /python[0-9.]*$/ && /[d]ynamo_starter/"
+CLIENT_GROUPS = f"ps -wweo pgid=,args= | awk '{STARTER_MATCH} {{print $1}}' | sort -u"
+COUNT_CLIENT_PROCESSES_CMD = (f"ps -wweo pgid=,args= | awk '{{n[$1]++}} {STARTER_MATCH} {{s[$1]}} "
+                              "END {t=0; for (g in s) t+=n[g]; print t}'")
+KILL_CLIENTS_CMD = f"for g in $({CLIENT_GROUPS}); do kill -9 -- -$g; done"
+
+
 def wait_clients_to_start(clients, timeout=120):
-    cmd_line = "ps aux | grep dynamo | grep -v grep | wc -l"
     deadline = time.time() + timeout
     while True:
         total_processes = 0
         for client in clients:
-            outp = ShellUtils.run_shell_remote_command(client, cmd_line)
+            outp = ShellUtils.run_shell_remote_command(client, COUNT_CLIENT_PROCESSES_CMD)
             num_processes_per_client = int(outp)
             logger.info(f"SSH command response with {num_processes_per_client} processes on client {client}")
             total_processes += num_processes_per_client
@@ -279,7 +290,7 @@ def cleanup(clients=None):
     if clients:
         for client in clients:
             logger.info(f"{client}: Killing workers")
-            ShellUtils.run_shell_remote_command_no_exception(client, 'pkill -9 -f dynamo')
+            ShellUtils.run_shell_remote_command_no_exception(client, KILL_CLIENTS_CMD)
             logger.info(f"{client}: Unmounting")
             ShellUtils.run_shell_remote_command_no_exception(client, 'sudo umount -fl /mnt/{}'.format('VFS*'))
             logger.info(f"{client}: Removing mountpoint folder/s")

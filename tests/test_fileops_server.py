@@ -1,7 +1,10 @@
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -222,3 +225,49 @@ class TestOperationJournal:
                 entry = json.loads(line)
                 assert "ts" in entry
                 assert "job_id" in entry
+
+
+# ---------------------------------------------------------------------------
+# client process commands
+# ---------------------------------------------------------------------------
+
+def _sleeper(*extra_args, spawn_child=False):
+    code = 'import subprocess, sys, time\n'
+    if spawn_child:
+        code += 'subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+    code += 'time.sleep(60)\n'
+    return subprocess.Popen([sys.executable, '-c', code] + list(extra_args), start_new_session=True)
+
+
+def _shell(cmd):
+    return subprocess.run(['sh', '-c', cmd], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _wait_for_count(expected, timeout=10):
+    deadline = time.time() + timeout
+    while True:
+        count = _shell(fileops_server.COUNT_CLIENT_PROCESSES_CMD)
+        if count == expected or time.time() > deadline:
+            return count
+        time.sleep(0.05)
+
+
+class TestClientProcessCommands:
+    def test_kill_hits_starter_group_but_not_other_dynamo_paths(self):
+        starter = _sleeper('/pyfs_stress_client/client/dynamo_starter.py', spawn_child=True)
+        decoy = _sleeper('/pyfs_stress_client/.venv/bin/fileops_server.py')
+        # stands in for the controller's ssh launcher, whose arguments contain the starter command line
+        launcher = subprocess.Popen(['sh', '-c', 'sleep 60; :', 'python3 /pyfs_stress_client/client/dynamo_starter.py'],
+                                    start_new_session=True)
+        try:
+            assert _wait_for_count('2') == '2'  # the starter and its worker, which does not carry the starter's name
+            _shell(fileops_server.KILL_CLIENTS_CMD)
+            starter.wait(timeout=10)
+            assert _wait_for_count('0') == '0'
+            assert decoy.poll() is None
+            assert launcher.poll() is None
+        finally:
+            for proc in (starter, decoy, launcher):
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()

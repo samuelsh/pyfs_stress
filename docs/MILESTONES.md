@@ -10,7 +10,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 |-----------|--------|
 | M0 Credential hygiene | Code done; owner actions open |
 | M1 Data integrity verification | Done |
-| M2 Clean shutdown, strict pass/fail | Done; smoke-tested on the lab cluster (one open decision: `ENOLCK`) |
+| M2 Clean shutdown, strict pass/fail | Done; smoke-tested on the lab cluster |
 | M3 Process/thread model, config propagation | Done |
 | M4 Application (Redis) locking | Open |
 | M5 State hygiene, cleanup, reproducibility | Partially done |
@@ -118,18 +118,22 @@ exit codes in every run. Findings and fixes:
       for files created through another mount. Clients now mount with
       `lookupcache=none` by default (`--mount_options`); with it the run went
       from 4 critical errors to 1 (the `ENOLCK` below).
-- [x] **`ENOLCK` on read locks stays critical (RFC 1813 Appendix II).**
-      Once per run, always a lock request 0.1-9 ms after the same file was
-      deleted through another mount (a write in the same race gets `ESTALE`,
-      and the server answers unlocks on deleted files with `NLM4_STALE_FH`).
-      The RFC defines `NLM4_STALE_FH` for a removed file, which Linux maps to
-      `ESTALE` (benign). Linux returns `ENOLCK` only for
-      `NLM4_DENIED_NOLOCKS` (server out of resources), `NLM4_FAILED` or an
-      unknown status, so the server is not answering per the RFC.
-- [ ] Capture the actual NLM status (`lockd:nlmclnt_lock` tracepoint,
-      filter `status != 0`) in a long `--strict` run and raise it with the NFS
-      team. So far the server answers `LCK_DENIED` for contention and
-      `STALE_FH` for most locks on deleted files, as the RFC requires.
+- [x] **`ENOLCK` was a misclassified unlock, not a server deviation.**
+      Once per run, a read failed with `ENOLCK` 0.1-9 ms after its file was
+      deleted or renamed over through another mount. Traced with
+      `lockd:nlmclnt_lock`/`nlmclnt_unlock` (run 10): the read's lock was
+      `GRANTED`; its unlock got `NLM4_STALE_FH` because the file had been
+      replaced in between. That is what RFC 1813 Appendix II prescribes for a
+      removed file. Linux `nlmclnt_unlock()` reports *every* non-granted
+      unlock reply as `ENOLCK` (logging `lockd: unexpected unlock status: 7`),
+      while lock replies map `STALE_FH` to `ESTALE`. No `NLM4_DENIED_NOLOCKS`
+      or `NLM4_FAILED` was seen in ~900 traced lock calls. The client now
+      reports a failed unlock as `UNLOCK_FAILED`; a failed lock with
+      `ENOLCK` stays critical.
+- [x] **`ESTALE` and `UNLOCK_FAILED` are benign only when a race explains
+      them.** Per-file handle generation (`File.handle_gen`), bumped when a
+      delete, rename or rename-over (source and destination) is dispatched.
+      A stale handle on a file that nothing removed or replaced is critical.
 - [x] **False corruption after a name was removed and recreated (tool
       bug).** A `touch` queued behind slow jobs ran after its file had been
       written and renamed away, creating an empty file under the old name;
@@ -156,13 +160,26 @@ exit codes in every run. Findings and fixes:
       `O_RDWR | O_CREAT` without `O_TRUNC`.
 - [x] `ESTALE` on `touch` is benign only when a delete/rename of the name
       raced it (touch creates the file, then writes a byte to it).
-- [ ] Make `ESTALE` on the other file operations race-conditional too
-      (today blanket benign). Needs a per-file "handle generation" bumped by
-      delete, rename and rename-over (source and destination), so a stale
-      handle on a file nobody replaced is reported.
-- Expected noise, not errors: `ESTALE` on operations racing a delete,
-  `touch` `EEXIST` after a write recreated the name, kernel
-  `lockd: unexpected unlock status: 7`.
+- [x] **30-minute `--strict` run passes** (run 11, seed 6): 132,593
+      operations, 0 critical errors, 0 suspected lost truncates; 43 `ESTALE`
+      results, each explained by a racing delete/rename.
+- [x] **Cleanup could kill the controller.** `pkill -9 -f dynamo` matched
+      any command line containing "dynamo": a controller started with the
+      client venv, and the controller's own ssh launcher (which carries the
+      starter command line) when the controller host is also a client. The
+      controller died before unmounting. Cleanup now kills the process
+      groups of Python processes running `dynamo_starter`, which also covers
+      pool workers that don't carry its name (`forkserver`); the start-up
+      worker count uses the same match (it used to count unrelated processes).
+- [ ] **Throughput dropped ~4x on the lab cluster from 06:05 on** (Nov 28): same seed,
+      ~12k operations in 180 s before, ~3k in two runs after; median write
+      latency 0.05 s -> 0.32 s, single truncates/writes up to 137 s, and a
+      killed worker stayed in `D` state for minutes. Latency is inside the
+      client's own syscalls and started after a run whose mounts were left
+      behind and then lazily force-unmounted; cluster-side, not a tool issue.
+- Expected noise, not errors: `ESTALE`/`UNLOCK_FAILED` on operations racing
+  a delete or rename-over, `touch` `EEXIST` after a write recreated the
+  name, kernel `lockd: unexpected unlock status: 7`.
 
 ---
 
