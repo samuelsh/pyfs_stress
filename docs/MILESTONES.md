@@ -13,7 +13,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M2 Clean shutdown, strict pass/fail | Done; smoke-tested on the lab cluster |
 | M3 Process/thread model, config propagation | Done |
 | M4 Application (Redis) locking | Dropped |
-| M5 State hygiene, cleanup, reproducibility | Done except offline bundle and a cluster-side hang |
+| M5 State hygiene, cleanup, reproducibility | Done |
 | M6 Metadata direction | Open |
 | M7 Hard links and symlinks | Planned |
 
@@ -327,8 +327,18 @@ files.
       too. Every operation was ~6x slower than at 09:08 (write 1.6 s,
       truncate 29 s), with workers still 82% busy, so the cluster was
       slower, not the controller.
-- [ ] Find out why the rename onto an existing file hung for 5+ minutes
-      on the cluster (no hung-task report in `dmesg` on the lab cluster).
+- [x] Why the rename onto an existing file "hung" for 5+ minutes: not the
+      cluster but our client. `rename_exist` used `shutil.move`, which
+      copies the source over the destination and deletes it when
+      `os.rename` fails (likely `ETXTBSY`: the destination was hot, with
+      writes in flight). The source was a 605 GB sparse file. From 09:22:26
+      the destination had a new inode whose size grew steadily at 45-52
+      MB/s (40 MB, 1.6 GB, 6.5 GB, 9.3 GB, 16 GB, 24.7 GB at 09:31), the
+      pace of a sequential copy, not of random writes. The worker's log
+      ends with the incoming job, and later writes to the destination
+      waited on the copy. Fixed by `os.rename` (5977e7e, Nov 28 21:46).
+      `run17` is the only one of 33 archived lab runs with a job past
+      its deadline.
 - [x] `_nids` bookkeeping and `get_random_dir_files()`: removed with the
       directory tree (M6).
 - [x] Remove dead code: `server/controller.py`, the CSV writer queue,
@@ -367,8 +377,12 @@ files.
       timestamps). Kept the DEBUG line (`tools/find_lost_truncates.py`
       reads it) and the flush (a crashed controller keeps its journal).
       At ~15 µs per result the controller is far from the limit.
-- [ ] Deployment does `pip install` from the internet on every client and
-      run: build a self-contained bundle once, for isolated lab networks.
+- [x] Deployment no longer needs the internet or reinstalls on every run:
+      pip runs only when `requirements.txt` differs from the copy the venv
+      saved after its last install, and with a `wheels/` directory (built
+      once with `pip download ... --only-binary=:all: --python-version
+      --platform`, see the README) clients install from it with
+      `--no-index`. For Python 3.9 / x86_64 that is 19 wheels.
 - [x] README note on running the macOS controller with `TZ=` set: dropped.
       Not reproduced: `time.localtime` costs ~0.3 µs with `TZ` unset or set
       (Python 3.13, macOS 26).

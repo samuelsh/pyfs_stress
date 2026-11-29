@@ -172,6 +172,22 @@ def _run_remote_logged(host, cmd):
         logger.info(f"  [{host}] {stdout.decode().strip()}")
 
 
+WHEELS_DIR = 'wheels'
+
+
+def venv_setup_command(venv_path, requirements, wheels=None):
+    """Shell command creating the client venv and installing `requirements` into it, from the `wheels` directory
+    only (no network) when given. pip runs only when `requirements` differs from what the venv last installed."""
+    pip = f'{venv_path}/bin/pip'
+    if wheels:
+        install = f'{pip} install -q --no-index --find-links {wheels} -r {requirements}'
+    else:
+        install = f'{pip} install -q --upgrade pip setuptools wheel && {pip} install -q -r {requirements}'
+    installed = f'{venv_path}/installed-requirements.txt'
+    return (f'(test -d {venv_path} || python3 -m venv {venv_path}) && '
+            f'(cmp -s {requirements} {installed} || ({install} && cp {requirements} {installed}))')
+
+
 def deploy_clients(clients, access):
     """
     Args:
@@ -181,6 +197,9 @@ def deploy_clients(clients, access):
     Returns: None
 
     """
+    offline = os.path.isdir(WHEELS_DIR)
+    if offline:
+        logger.info(f"Installing client packages from {WHEELS_DIR}/ only")
     rsa_pub_key = ensure_ssh_key(SSH_PUB_KEY_PATH)
     priv_key_path = SSH_PUB_KEY_PATH.rsplit('.pub', 1)[0]
     for client in clients:
@@ -195,12 +214,13 @@ def deploy_clients(clients, access):
                                          '-avz {} {}:{}'.format(subdir, client, config.DYNAMO_PATH))
         ShellUtils.run_shell_command('rsync',
                                      '-avz requirements.txt {}:{}'.format(client, config.DYNAMO_PATH))
+        if offline:
+            ShellUtils.run_shell_command('rsync', '-az --delete {} {}:{}'.format(WHEELS_DIR, client, config.DYNAMO_PATH))
         ShellUtils.run_shell_remote_command_no_exception(client, 'chmod +x {}'.format(config.DYNAMO_BIN_PATH))
         logger.info(f"Setting up venv on {client}")
         venv_path = config.DYNAMO_PATH + '/.venv'
-        _run_remote_logged(client, f'test -d {venv_path} || python3 -m venv {venv_path}')
-        _run_remote_logged(client, f'{venv_path}/bin/pip install -q --upgrade pip setuptools wheel')
-        _run_remote_logged(client, f'{venv_path}/bin/pip install -q -r {config.DYNAMO_PATH}/requirements.txt')
+        _run_remote_logged(client, venv_setup_command(venv_path, f'{config.DYNAMO_PATH}/requirements.txt',
+                                                      f'{config.DYNAMO_PATH}/{WHEELS_DIR}' if offline else None))
         _run_remote_logged(client, f'{venv_path}/bin/python3 -c "import zmq; print(zmq.__version__)"')
 
 

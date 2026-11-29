@@ -88,6 +88,16 @@ cp client/smb_params.json.example client/smb_params.json
     --start_vip 10.0.0.1 --end_vip 10.0.0.10
 ```
 
+Each run copies the client code to `DYNAMO_PATH` on every client and sets up a venv there; pip runs only
+when `requirements.txt` changed since the last install. Clients without internet access (isolated lab
+networks) install from a `wheels/` directory next to `fileops_server.py` when it exists, built once with
+the clients' Python version and platform:
+
+```bash
+pip download -r requirements.txt -d wheels --only-binary=:all: \
+    --python-version 3.9 --platform manylinux2014_x86_64
+```
+
 ## Usage
 
 ```

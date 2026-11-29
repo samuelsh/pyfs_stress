@@ -164,6 +164,24 @@ class TestLoadConfig:
 # Seed determinism (extracted logic from main)
 # ---------------------------------------------------------------------------
 
+def test_client_venv_installs_only_when_requirements_change_and_offline_from_wheels(tmp_path):
+    venv, requirements, calls = tmp_path / 'venv', tmp_path / 'requirements.txt', tmp_path / 'pip_calls'
+    (venv / 'bin').mkdir(parents=True)
+    (venv / 'bin' / 'pip').write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
+    (venv / 'bin' / 'pip').chmod(0o755)
+
+    def setup(wheels=None):
+        subprocess.run(['sh', '-c', fileops_server.venv_setup_command(venv, requirements, wheels)], check=True)
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    requirements.write_text('pyzmq\n')
+    assert len(setup()) == 2  # pip upgrade, then the requirements
+    assert len(setup()) == 2  # unchanged: no pip at all
+    requirements.write_text('pyzmq\nxxhash\n')
+    last = setup(wheels='/opt/wheels')[-1]
+    assert '--no-index --find-links /opt/wheels' in last and len(setup()) == 3
+
+
 def test_the_seed_fixes_the_tree_names_and_the_job_choices(tmp_path, monkeypatch):
     import random
     import fileops_server
