@@ -636,7 +636,11 @@ change.
       the other names' data and size become unknown (the e2e test hit this:
       a write through a retired name never reached the others). Off with a
       lookup cache (`name_cache_s`), where a stale name could link or write
-      another inode. `PROTOCOL_VERSION` 3.
+      another inode. `PROTOCOL_VERSION` 3. Lab (Nov 29 07:59, 180 s,
+      seed 7, `iops_rw` with link 1%, `logs/run36` holds the 03:31 run):
+      11,943 operations, 0 critical errors, 60 links created, link count
+      checked 4,131 times (155 on hard-linked files), 0 suspected lost
+      truncates.
 - [x] Symlinks (Nov 29). `symlink` creates a link with a new name to a
       tracked file (70%) or directory, relative or absolute (written through
       the creating worker's mount, which every client has). `readlink` must
