@@ -20,7 +20,8 @@ Useful for anyone developing a new filesystem or testing an existing one.
   wrong file or offset, stale data and torn blocks are detected, and a failed read reports what the
   first bad block holds
 - NFS (v3, v4, v4.1) and SMB (v1, v2, v3) mounts
-- Filesystem operations: `mkdir`, `list`, `delete`, `touch`, `stat`, `read`, `write`, `rename`, `move`, `truncate`
+- Filesystem operations: `mkdir`, `list`, `delete`, `touch`, `stat`, `read`, `write`, `rename`, `move`, `truncate`,
+  `symlink`, `readlink`
 - Random and sequential reads/writes
 - NFS advisory file locking (native `fcntl`)
 - Client warnings and errors forwarded live to the controller over PUB/SUB; per-client DEBUG logs are
@@ -166,6 +167,13 @@ listing could have run and names of hot files. Subdirectory names are compared u
 created, renamed or removed meanwhile. The inode seen by `stat`, `read`, `write` and `truncate`, and the size
 seen by the last three (they open the file, so NFS close-to-open gives fresh attributes), must match what
 earlier operations on any mount established.
+
+`symlink` creates a link with a new name to a tracked file (70%) or directory, relative or absolute (absolute
+links are written through the creating client's mount; every client mounts the same VIPs at the same paths).
+`readlink` must return the text as written, then stats through the link. When the target is tracked and nothing
+is in flight on it, the link must reach it: the directory, the file with its known inode, or nothing (`ENOENT`)
+once the file was deleted or renamed away. Relative links follow renames of directories they sit in. Listings
+expect created links, and a directory holding one is not empty for `rmdir`. Links are never removed.
 
 Files of retired directories never change again, so their expected data, inode and size are kept, and 10%
 of reads re-check one of them ("reads of old data" in the summary). At the end of a run, every file whose

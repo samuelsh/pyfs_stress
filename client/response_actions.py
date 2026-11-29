@@ -5,6 +5,7 @@ import errno
 import fcntl
 import struct
 import sys
+from stat import S_ISDIR
 from timeit import default_timer as timer
 
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
@@ -131,7 +132,9 @@ def response_action(action, mount_point, incoming_data, **kwargs):
         "rename_exist": rename_exist,
         "rename_dir": rename_dir,
         "rmdir": rmdir,
-        "truncate": truncate
+        "truncate": truncate,
+        "symlink": symlink,
+        "readlink": readlink,
     }[action](mount_point, incoming_data, **kwargs)
 
 
@@ -275,6 +278,24 @@ def rename_dir(mount_point, incoming_data, **kwargs):
     os.rename(mount_point + target,
               '/'.join([kwargs['dst_mount_point'] + os.path.dirname(target), incoming_data['new_name']]))
     return {}
+
+
+def symlink(mount_point, incoming_data, **kwargs):
+    # an absolute link goes through this worker's mount; every client mounts the same VIPs at the same paths
+    text = mount_point + incoming_data['link_to'] if incoming_data['absolute'] else incoming_data['link_to']
+    os.symlink(text, mount_point + incoming_data['target'])
+    return {'text': text}
+
+
+def readlink(mount_point, incoming_data, **kwargs):
+    path = mount_point + incoming_data['target']
+    outgoing_data = {'text': os.readlink(path)}
+    try:
+        st = os.stat(path)
+        outgoing_data['follow_ino'], outgoing_data['follow_dir'] = st.st_ino, S_ISDIR(st.st_mode)
+    except OSError as e:
+        outgoing_data['follow_errno'] = e.errno
+    return outgoing_data
 
 
 def rmdir(mount_point, incoming_data, **kwargs):

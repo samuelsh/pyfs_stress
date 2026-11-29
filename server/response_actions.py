@@ -31,7 +31,8 @@ def involved(dir_tree, request):
         directory = dir_tree.get_dir(posixpath.dirname(request['target']), retired=True)
         return directory.chain() if directory is not None else []
     held = []
-    for target in [request['target']] + ([request['rename_dest']] if 'rename_source' in request else []):
+    targets = [request['target']] + ([request['rename_dest']] if 'rename_source' in request else [])
+    for target in targets + ([request['follow_target']] if 'follow_target' in request else []):
         directory = dir_tree.get_dir(target)
         if directory is None:
             directory, f = _lookup(dir_tree, target)
@@ -185,6 +186,13 @@ def list_success(logger, incoming_message, dir_tree, request):
             missing.append(f.name)
         elif present and not f.ondisk:
             unexpected.append(f.name)
+    for link in d.links.values():
+        present = link.name in listed
+        listed.discard(link.name)  # a link whose creation failed or is in flight may be listed or not
+        if link.ondisk and link.created_seq <= request['seq'] and link.created_at <= cutoff:
+            dir_tree.listed_names_checked += 1
+            if not present:
+                missing.append(link.name)
     unexpected += sorted(listed - d.unsure_names - d.renaming_to)  # never tracked here, or pruned once removed
     if not d.child_ops and d.child_ops_done <= request['seq'] and d.child_changed_at <= cutoff:
         expected_dirs = {name for name, c in d.children.items() if c.ondisk}
@@ -336,6 +344,45 @@ def rename_dir_success(logger, incoming_message, dir_tree, request):
     return False
 
 
+def _lookup_link(dir_tree, target):
+    directory = dir_tree.get_dir(posixpath.dirname(target))
+    return directory.links.get(posixpath.basename(target)) if directory is not None else None
+
+
+def symlink_success(logger, incoming_message, dir_tree, request):
+    link = _lookup_link(dir_tree, request['target'])
+    if link is not None:
+        link.ondisk, link.text = True, incoming_message['data']['text']
+        link.created_seq, link.created_at = dir_tree.seq, dirtree.clock()
+    return False
+
+
+def readlink_success(logger, incoming_message, dir_tree, request):
+    data = incoming_message['data']
+    mount = incoming_message.get('mount_point')
+    dir_tree.link_checks['text'] += 1
+    critical = False
+    if data['text'] != request['text']:
+        logger.error(f"readlink of {request['target']} (mount {mount}) returned {data['text']!r}, "
+                     f"written as {request['text']!r}")
+        critical = True
+    expected = request.get('follow')
+    if expected is None:
+        return critical
+    dir_tree.link_checks[expected] += 1
+    if 'follow_errno' in data:
+        got = 'dangling' if data['follow_errno'] == errno.ENOENT else f"errno {data['follow_errno']}"
+    else:
+        got = 'dir' if data['follow_dir'] else 'file'
+    if got == 'file' and request['follow_ino'] not in (None, data['follow_ino']):
+        got = f"inode {data['follow_ino']}, expected {request['follow_ino']}"
+    if got != expected:
+        logger.error(f"Symlink {request['target']} (mount {mount}) to {request['follow_target']} resolved to {got}, "
+                     f"expected {expected}")
+        critical = True
+    return critical
+
+
 def rmdir_success(logger, incoming_message, dir_tree, request):
     rdir = dir_tree.get_dir(request['target'])
     if rdir is not None:
@@ -360,6 +407,8 @@ SUCCESS_HANDLERS = {
     'rename_dir': rename_dir_success,
     'rmdir': rmdir_success,
     'truncate': truncate_success,
+    'symlink': symlink_success,
+    'readlink': readlink_success,
 }
 
 BENIGN_ERRORS = {
@@ -375,6 +424,8 @@ BENIGN_ERRORS = {
     'rename_dir':   set(),
     'rmdir':        set(),
     'truncate':     {error_codes.NO_TARGET, errno.EEXIST},
+    'symlink':      set(),
+    'readlink':     set(),
 }
 
 # Expected only when a delete/rename of the file, or a rename over it, raced the operation (RFC 1813: NFS3ERR_STALE
@@ -409,8 +460,9 @@ def _check_enoent(logger, incoming_message, dir_tree, request):
         logger.debug(f"Result verify OK: directory of {request['target']} is no longer tracked")
         return False
     # Directories are only renamed or removed with nothing in flight beneath them, so ENOENT on a synced directory
-    # is always unexpected. touch creates the file, so its ENOENT is about the directory too.
-    if action in ('list', 'touch') + DIR_ACTIONS:
+    # is always unexpected. touch and symlink create the name, so their ENOENT is about the directory too; links are
+    # never removed, so readlink's is about a created link.
+    if action in ('list', 'touch', 'symlink', 'readlink') + DIR_ACTIONS:
         if request.get('verify_exists'):
             logger.error(f"Result Verify FAILED: {action} got ENOENT on {request['target']}, "
                          f"but the directory is on disk")

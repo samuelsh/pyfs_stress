@@ -1,5 +1,6 @@
 import itertools
 import os
+import posixpath
 import xxhash
 import random
 import time
@@ -50,6 +51,7 @@ class DirTree(object):
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         self.listed_names_checked = 0
         self.observed_checks = Counter()  # inode and size seen by operations, compared with the expected ones
+        self.link_checks = Counter()  # readlink results: link text compared, and what the link resolved to
         self.archive = []  # (directory, name, expected content) of files in retired directories; they never change
         self.old_data_checked = 0
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
@@ -207,6 +209,7 @@ class Directory(object):
         self.child_ops_done = 0  # DirTree.seq when the last of them finished
         self.had_files = False
         self.size = 0
+        self.links = {}  # name -> Link; never removed
         self.files_dict = {}
         self._files = []  # files_dict's values, for O(1) random picks; File.slot is the index
 
@@ -250,7 +253,19 @@ class Directory(object):
     def known_nonempty(self):
         """Holds a subdirectory or an exclusive file that exists. Exact only with nothing in flight beneath it; hot
         files are left out because overlapping results may have settled their existence wrongly."""
-        return any(c.ondisk for c in self.children.values()) or any(f.ondisk and not f.contended for f in self._files)
+        return (any(c.ondisk for c in self.children.values()) or any(f.ondisk and not f.contended for f in self._files)
+                or any(link.ondisk for link in self.links.values()))
+
+    def add_link(self, to, absolute):
+        """Track a symlink to be created here. Relative links resolve from this directory's path at the time."""
+        self.had_files = True
+        link = Link(StringUtils.get_random_string_nospec(64), to, absolute)
+        self.links[link.name] = link
+        return link
+
+    def link_target(self, link):
+        """The mount-relative path `link` resolves to now."""
+        return link.to if link.absolute else posixpath.normpath(posixpath.join(self.path, link.to))
 
     def _add(self, f):
         self.had_files = True
@@ -465,6 +480,17 @@ class File(object):
         self.size = state['size']
         self.size_known = state['size_known']
         self.ino = state['ino']
+
+
+class Link(object):
+    def __init__(self, name, to, absolute):
+        self.name = name
+        self.to = to  # relative: the link text; absolute: the target's mount-relative path (the client prefixes its mount)
+        self.absolute = absolute
+        self.text = None  # as written, reported by the client that created it
+        self.ondisk = False
+        self.created_seq = 0  # DirTree.seq when the creation result was processed
+        self.created_at = 0
 
 
 EMPTY_DATA_STATE = {'write_id': 0, 'chunk_size': 0, 'hash': EMPTY_HASH, 'offset': 0, 'size': 0,

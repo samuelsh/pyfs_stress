@@ -1002,6 +1002,149 @@ def test_operations_work_in_nested_directories(tmp_path):
     assert harness.dir_tree.read_checks['verified'] > 0
 
 
+# --- symlinks -----------------------------------------------------------------------------------------------------
+
+def make_link(harness, monkeypatch, to_file=True, absolute=False):
+    monkeypatch.setattr(request_actions, 'LINK_TO_FILE_RATIO', 1 if to_file else 0)
+    monkeypatch.setattr(request_actions, 'ABSOLUTE_LINK_RATIO', 1 if absolute else 0)
+    work, msg, critical = harness.run('symlink')
+    assert msg['result'] == 'success' and not critical
+    target = work['data']['target']
+    return harness.dir_tree.get_dir(posixpath.dirname(target)).links[posixpath.basename(target)]
+
+
+def link_path(harness, link):
+    [d] = [d for d in harness.dir_tree.active if link in d.links.values()]
+    return harness.path_of(f'{d.path}/{link.name}')
+
+
+@pytest.mark.parametrize('absolute', [False, True])
+@pytest.mark.parametrize('to_file', [True, False])
+def test_a_symlink_reads_back_as_written_and_resolves_to_its_target(plain, monkeypatch, to_file, absolute):
+    link = make_link(plain, monkeypatch, to_file, absolute)
+    assert os.path.isabs(link.text) == absolute
+    work, msg, critical = plain.run('readlink')
+    assert msg['result'] == 'success' and not critical
+    kind = 'file' if to_file else 'dir'
+    assert work['data']['follow'] == kind and plain.dir_tree.link_checks == {'text': 1, kind: 1}
+
+
+def test_a_symlink_holding_other_text_is_detected(plain, monkeypatch):
+    link = make_link(plain, monkeypatch)
+    os.remove(link_path(plain, link))
+    os.symlink('./' + link.text, link_path(plain, link))  # still resolves to the same file
+    work, msg, critical = plain.run('readlink')
+    assert work['data']['follow'] == 'file' and 'follow_errno' not in msg['data'] and critical
+
+
+def test_a_missing_symlink_is_detected(plain, monkeypatch):
+    os.remove(link_path(plain, make_link(plain, monkeypatch)))
+    _, msg, critical = plain.run('readlink')
+    assert msg['error_code'] == errno.ENOENT and critical
+
+
+@pytest.mark.parametrize('remove', ['delete', 'rename'])
+def test_a_symlink_to_a_removed_file_dangles(plain, monkeypatch, remove):
+    link = make_link(plain, monkeypatch)
+    pin(plain, monkeypatch, posixpath.basename(link.to))
+    plain.run(remove)
+    work, msg, critical = plain.run('readlink')
+    assert work['data']['follow'] == 'dangling' and msg['data']['follow_errno'] == errno.ENOENT and not critical
+    open(plain.path_of(work['data']['follow_target']), 'w').close()  # recreated behind the controller's back
+    assert plain.run('readlink')[2] is True
+
+
+def test_a_symlink_resolving_to_another_inode_is_detected(plain, monkeypatch):
+    link = make_link(plain, monkeypatch)
+    d = plain.only_dir()
+    f = d.get_file_by_name(posixpath.basename(link.to))
+    path = plain.path_of(f'{d.path}/{f.name}')
+    f.ino = os.stat(path).st_ino  # as an earlier operation saw it
+    assert plain.run('readlink')[2] is False
+    open(path + '.new', 'w').close()
+    os.replace(path + '.new', path)
+    assert plain.run('readlink')[2] is True
+
+
+def test_a_symlink_target_with_a_job_in_flight_is_not_judged(plain, monkeypatch):
+    link = make_link(plain, monkeypatch)
+    pin(plain, monkeypatch, posixpath.basename(link.to))
+    work, held = dispatch_held(plain, 'delete')
+    readlink = plain.dispatch('readlink')
+    assert 'follow' not in readlink['data']
+    assert complete_held(plain, work, held, plain.execute(work)) is False
+    assert plain.complete(readlink, plain.execute(readlink)) is False
+
+
+@pytest.mark.parametrize('state', ['hot', 'existence unknown'])
+def test_a_symlink_target_whose_existence_is_not_exact_is_not_judged(plain, monkeypatch, state):
+    link = make_link(plain, monkeypatch)
+    f = plain.only_dir().get_file_by_name(posixpath.basename(link.to))
+    if state == 'hot':
+        f.contended = True
+    else:  # e.g. a failed write that may have created it
+        f.ondisk = None
+    assert 'follow' not in plain.dispatch('readlink')['data']
+
+
+def test_a_symlink_target_is_held_until_the_result(plain, monkeypatch):
+    link = make_link(plain, monkeypatch)
+    work, held = dispatch_held(plain, 'readlink')
+    assert plain.only_dir().get_file_by_name(posixpath.basename(link.to)) in held
+
+
+@pytest.mark.parametrize('absolute', [False, True])
+def test_a_relative_symlink_follows_its_directory_through_a_rename(plain, monkeypatch, absolute):
+    make_link(plain, monkeypatch, absolute=absolute)
+    plain.run('rename_dir')
+    work, msg, critical = plain.run('readlink')
+    assert not critical
+    if absolute:  # points into the old path: dangling, and the controller no longer tracks what is there
+        assert 'follow' not in work['data'] and msg['data']['follow_errno'] == errno.ENOENT
+    else:
+        assert work['data']['follow'] == 'file'
+
+
+def test_a_name_changed_within_the_cache_window_is_not_judged_through_a_symlink(cached, monkeypatch):
+    link = make_link(cached, monkeypatch)
+    pin(cached, monkeypatch, posixpath.basename(link.to))
+    cached.run('delete')
+    assert 'follow' not in cached.dispatch('readlink')['data'], "a mount may still resolve the deleted name"
+    cached.wait()
+    assert cached.dispatch('readlink')['data']['follow'] == 'dangling'
+
+
+def test_listings_expect_created_symlinks(plain, monkeypatch):
+    work = plain.dispatch('symlink')
+    assert plain.run('list')[2] is False, "a symlink in flight may be listed or not"
+    msg = plain.execute(work)
+    assert plain.run('list')[2] is False
+    assert plain.complete(work, msg) is False
+    checked = plain.dir_tree.listed_names_checked
+    assert plain.run('list')[2] is False
+    assert plain.dir_tree.listed_names_checked - checked == len(plain.only_dir()._files) + 1
+    [link] = plain.only_dir().links.values()
+    os.remove(link_path(plain, link))
+    assert plain.run('list')[2] is True
+
+
+def test_a_symlink_created_while_a_listing_ran_is_not_judged(plain, monkeypatch):
+    listing, list_held = dispatch_held(plain, 'list')
+    list_msg = plain.execute(listing)
+    work, held = dispatch_held(plain, 'symlink')
+    assert complete_held(plain, work, held, plain.execute(work)) is False
+    assert complete_held(plain, listing, list_held, list_msg) is False
+
+
+def test_a_directory_holding_a_symlink_is_not_empty(nested, monkeypatch):
+    nested.pick['dir'] = nested.child
+    link = make_link(nested, monkeypatch, to_file=False)
+    rmdir = nested.dispatch('rmdir')
+    assert rmdir['data']['verify_nonempty'] and not rmdir['data']['verify_empty']
+    os.remove(link_path(nested, link))
+    assert nested.complete(rmdir, nested.execute(rmdir)) is True, "rmdir removed a directory that held a symlink"
+
+
 # --- controller ---------------------------------------------------------------------------------------------------
 
 def _bare_controller(dir_tree, strict):

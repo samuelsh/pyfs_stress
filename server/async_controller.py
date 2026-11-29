@@ -9,6 +9,7 @@ import time
 import uuid
 import os
 import zmq
+from collections import Counter
 from threading import Thread
 from config import CTRL_MSG_PORT, PROTOCOL_VERSION
 from logger import server_logger
@@ -77,37 +78,7 @@ class Controller(object):
             self._strict = test_config.get('_strict', False)
             self._verify_entries = test_config.get('_verify_entries')  # --verify: only re-read these files
             self.critical_errors = 0
-            self.test_stats = {'total': 0, 'success': {
-                'total': 0,
-                'mkdir': 0,
-                'touch': 0,
-                'list': 0,
-                'stat': 0,
-                'read': 0,
-                'write': 0,
-                'delete': 0,
-                'rename': 0,
-                'rename_exist': 0,
-                'rename_dir': 0,
-                'rmdir': 0,
-                'truncate': 0
-
-            }, 'failed': {
-                'total': 0,
-                'mkdir': 0,
-                'touch': 0,
-                'list': 0,
-                'stat': 0,
-                'read': 0,
-                'write': 0,
-                'delete': 0,
-                'rename': 0,
-                'rename_exist': 0,
-                'rename_dir': 0,
-                'rmdir': 0,
-                'truncate': 0
-
-            }}
+            self.test_stats = {'total': 0, 'success': Counter(total=0), 'failed': Counter(total=0)}
             self.logger.info(f"Loading workload: {self.config['workload']}")
             workload = load_workload(self.config['workload'])
             fops = workload['file_ops']
@@ -365,7 +336,7 @@ class Controller(object):
                 self.logger.info(f"Expected state of {len(entries)} files written to {path}; "
                                  f"re-check with --verify {path}")
         self._check_read_coverage()
-        checks = self._dir_tree.read_checks
+        checks, links = self._dir_tree.read_checks, self._dir_tree.link_checks
         self.logger.info(
             f"Run summary: {self.test_stats['total']} operations, "
             f"{self.test_stats['success']['total']} succeeded, {self.test_stats['failed']['total']} failed, "
@@ -373,7 +344,9 @@ class Controller(object):
             f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified; "
             f"{self._dir_tree.listed_names_checked} listed names checked; inode checked "
             f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}; "
-            f"{self._dir_tree.old_data_checked} reads of old data; {in_flight} jobs without a result")
+            f"{self._dir_tree.old_data_checked} reads of old data; symlinks read {links['text']} times, resolved "
+            f"to a file {links['file']}, a directory {links['dir']}, nothing (dangling) {links['dangling']}; "
+            f"{in_flight} jobs without a result")
 
     def _check_read_coverage(self):
         """A run that verifies (almost) no data must not pass just because it found no corruption."""

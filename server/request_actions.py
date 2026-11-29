@@ -7,6 +7,7 @@ against this snapshot instead of timestamps, so verification does not depend on 
 Files are picked with Directory.get_random_file(), which skips files that already have an operation in flight unless
 they are contended (hot). For all other files the snapshot is exact; the race fields only matter for hot files.
 """
+import posixpath
 import random
 
 from tree import dirtree
@@ -15,6 +16,8 @@ from utils import shell_utils
 __author__ = "samuels"
 
 OLD_DATA_READ_RATIO = 0.1  # share of reads that re-check files of retired directories
+LINK_TO_FILE_RATIO = 0.7  # share of symlinks that point to a file; the others point to a directory
+ABSOLUTE_LINK_RATIO = 0.5
 
 
 def request_action(action, logger, dir_tree, **kwargs):
@@ -30,7 +33,9 @@ def request_action(action, logger, dir_tree, **kwargs):
         "rename_exist": rename_exist_request,
         "rename_dir": rename_dir_request,
         "rmdir": rmdir_request,
-        "truncate": truncate_request
+        "truncate": truncate_request,
+        "symlink": symlink_request,
+        "readlink": readlink_request,
     }[action](logger, dir_tree, **kwargs)
 
 
@@ -282,6 +287,49 @@ def rmdir_request(logger, dir_tree, **kwargs):
     rdir.parent.child_ops += 1
     return {'target': rdir.path, 'verify_exists': rdir.ondisk, 'verify_empty': rdir.known_empty,
             'verify_nonempty': rdir.known_nonempty}
+
+
+def symlink_request(logger, dir_tree, **kwargs):
+    """A link with a new name to a tracked file or directory, whatever its state: a link may dangle from the start."""
+    link_dir, target_dir = dir_tree.get_random_dir(), dir_tree.get_random_dir()
+    if link_dir is None or target_dir is None:
+        return None
+    to = target_dir.path
+    if random.random() < LINK_TO_FILE_RATIO:
+        f = target_dir.get_random_file()
+        if f is None:
+            return None
+        to = f'{to}/{f.name}'
+    absolute = random.random() < ABSOLUTE_LINK_RATIO
+    link = link_dir.add_link(to if absolute else posixpath.relpath(to, link_dir.path), absolute)
+    return {'target': f'{link_dir.path}/{link.name}', 'link_to': link.to, 'absolute': absolute,
+            'verify_exists': link_dir.ondisk}
+
+
+def readlink_request(logger, dir_tree, **kwargs):
+    """Read a created link, which must hold its text as written, and stat through it. When it resolves to a tracked
+    target with nothing in flight, the target is held ('follow_target') and must be what the link reaches: the
+    directory, the file with its inode, or nothing (ENOENT) for a file that was removed or renamed away."""
+    d = dir_tree.get_random_dir()
+    links = [link for link in d.links.values() if link.ondisk] if d else []
+    if not links:  # ponytail: O(links) per pick; index created links if directories hold many
+        return None
+    link = random.choice(links)
+    data = {'target': f'{d.path}/{link.name}', 'text': link.text, 'verify_exists': True}
+    to = dir_tree.get_dir(d.link_target(link))
+    if to is not None:
+        if to.ondisk and not to.blocked:
+            data['follow'], data['follow_target'] = 'dir', to.path
+        return data
+    to = d.link_target(link)
+    tdir = dir_tree.get_dir(posixpath.dirname(to))
+    f = tdir.get_file_by_name(posixpath.basename(to)) if tdir is not None else None
+    if f is not None and f.existence_known and not f.busy and f.ns_quiet and not tdir.blocked \
+            and not dir_tree.unsure_name(f):
+        data['follow'] = 'file' if f.ondisk else 'dangling'
+        data['follow_ino'] = f.ino
+        data['follow_target'] = to
+    return data
 
 
 def truncate_request(logger, dir_tree, **kwargs):

@@ -15,7 +15,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M4 Application (Redis) locking | Dropped |
 | M5 State hygiene, cleanup, reproducibility | Done |
 | M6 Metadata direction | Open |
-| M7 Hard links and symlinks | Planned |
+| M7 Hard links and symlinks | Symlinks done; hard links planned |
 
 ---
 
@@ -626,7 +626,18 @@ change.
       must be expected through every other, and a delete only removes the
       inode with its last name (link count reported by `stat` and
       checked). Renames and rename-overs of either name keep the others.
-- [ ] Symlinks. A `symlink` action creates a link to a tracked file or
-      directory (relative and absolute); `readlink` must return the target
-      as written, and operations through it follow the target, including
-      dangling links after the target is removed or renamed.
+- [x] Symlinks (Nov 29). `symlink` creates a link with a new name to a
+      tracked file (70%) or directory, relative or absolute (written through
+      the creating worker's mount, which every client has). `readlink` must
+      return the text the client reported writing, then stats through the
+      link. The controller resolves the link at dispatch from the link
+      directory's current path; when that is a tracked target with known
+      existence, nothing in flight and (with a lookup cache) a settled name,
+      it holds the target and expects the directory, the file with its
+      known inode, or `ENOENT` for a file deleted or renamed away. Listings
+      expect created links (not ones in flight or created while the listing
+      ran), `rmdir` treats a directory holding one as non-empty, and
+      `ENOENT` from `symlink` or `readlink` on a tracked directory is
+      critical. Not covered: removing or renaming links, reading data
+      through them (the inode check covers that the link reaches the right
+      file), links to links. `PROTOCOL_VERSION` 2.

@@ -33,8 +33,9 @@ from tree.dirtree import DirTree, Directory, File  # noqa: E402
 
 WORKLOAD = {
     "io_types": {"sequential": 100},
-    "file_ops": {"mkdir": 5, "list": 5, "delete": 5, "touch": 15, "stat": 5, "read": 20, "rename": 5,
-                 "rename_exist": 5, "rename_dir": 5, "rmdir": 5, "write": 20, "truncate": 5},
+    "file_ops": {"mkdir": 5, "list": 5, "delete": 5, "touch": 15, "stat": 5, "read": 15, "rename": 5,
+                 "rename_exist": 5, "rename_dir": 5, "rmdir": 5, "write": 15, "truncate": 5, "symlink": 4,
+                 "readlink": 6},
 }
 
 
@@ -165,9 +166,10 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
                                                                         contended_op_ratio=contended_op_ratio,
                                                                         name_cache_s=name_cache_s)
     try:
-        stats = controller.test_stats
+        stats, links = controller.test_stats, controller.dir_tree.link_checks
         assert wait_for(lambda: stats['success']['read'] > 50 and stats['success']['rename_dir']
-                        and stats['success']['rmdir'] and stats['failed']['rmdir'], timeout=30)
+                        and stats['success']['rmdir'] and stats['failed']['rmdir']
+                        and links['file'] and links['dir'] and links['dangling'], timeout=30)
     finally:
         stop_event.set()
         run_thread.join(timeout=10)

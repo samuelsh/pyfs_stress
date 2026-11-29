@@ -14,7 +14,9 @@
         "rename_exist": 2,
         "rename_dir": 1,
         "rmdir": 1,
-        "write": 42,
-        "truncate": 5
+        "write": 39,
+        "truncate": 5,
+        "symlink": 1,
+        "readlink": 2
   }
 }
