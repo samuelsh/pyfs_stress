@@ -435,6 +435,11 @@ same and passed.
       an unwritten state, so a bad region is critical whatever else ran on
       the file. 60,000 windows over simulated files with random overlapping
       writes and truncates: no false positives. `PROTOCOL_VERSION` 4.
+      lab (Nov 29 13:59, 180 s, seed 7, `logs/run40` holds the 10:16
+      run): 10,290 operations, 0 critical errors, 1,847 regions scrubbed,
+      341 holding data, 458,417 stamps checked (about 14 MB). About 9%
+      fewer operations than the run before (11,258), plausibly the extra
+      read.
 
 ---
 
