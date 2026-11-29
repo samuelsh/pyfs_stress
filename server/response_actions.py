@@ -172,7 +172,6 @@ def touch_success(logger, incoming_message, dir_tree, request):
         logger.debug(f"Touch of {request['target']} raced a delete/rename, existence unknown")
         return False
     f.ondisk = True
-    f.size = max(f.size, 1)  # touch writes one byte
     f.uuid = uuid.uuid4().hex[-5:]  # Unique session ID, will be modified on each file modify action
     logger.debug(f"File {request['target']} is synced. Directory holds {syncdir.size} files")
     if syncdir.size > MAX_FILES_PER_DIR:

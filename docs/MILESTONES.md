@@ -672,3 +672,35 @@ change.
       0 critical errors, symlinks read 199 times (file 24, directory 43,
       dangling 12), 0 suspected lost truncates. No `ETXTBSY` occurred, so
       the fix itself is covered only by its test.
+
+## Soak runs (Nov 29)
+
+180 s runs never retire a directory (10,000 touches each, about 1 per
+second per directory), so archiving, old-data reads and the retirement
+paths of hard links had not run on the cluster.
+
+- [x] First soak, lab 08:07-09:08: 1 h, seed 7, `iops_rw`,
+      `MAX_FILES_PER_DIR=1000` (env), `logs/run37` holds the 07:59 run.
+      217,177 operations, 11 directories retired, 5,176 reads of old data,
+      25,813 verified reads, link count checked 83,044 times (3,530 on
+      hard-linked files), 437 links, 0 suspected lost truncates; 2 critical
+      errors (next two items).
+- [x] **Torn block from `touch` (08:59:27).** `touch` created the file with
+      `O_EXCL`, then wrote one zero byte. On a hot file a write (32 KiB at
+      offset 0) was dispatched while the touch was in flight, ran between
+      its create and its byte, and the byte (flushed at close, 4.4 s in)
+      overwrote the write's first byte; a read 30 s later found block 0
+      torn. The controller counts `touch` as a name creation, not a data
+      mutation, so it still expected the write's data. `touch` now writes
+      nothing.
+- [ ] **`ESTALE` on a read after a completed rename-over (08:08:34).** Hot
+      file; a `rename_exist` onto it finished at 08:08:33.508, a read
+      dispatched at 34.470 through mount .3 (which had truncated the old
+      inode at 33.153) failed with `Stale file handle`; nothing else on the
+      name was in flight, and a read through .4 at 34.398 had seen the new
+      inode. Mounts use `lookupcache=none` (Rocky 9.6, kernel
+      5.14.0-570). Path-based calls are retried once by the VFS after
+      `ESTALE`, so which call failed decides whether this is the server;
+      the client did not report it (`linenum` was the dispatcher's call
+      site). Failures now carry the `file:line` that raised. Watch for a
+      recurrence.

@@ -110,6 +110,18 @@ def test_failure_message_uses_relative_target(h):
     assert msg['mount_point'] == h.mount_point
 
 
+def test_touch_creates_an_empty_file(tmp_path):
+    """Lab soak (08:58): a write on a hot file ran between a touch's create and its one-byte write, which then
+    overwrote the first byte of the write's data."""
+    harness = Harness(str(tmp_path))
+    harness.dir_tree.contended_op_ratio = 0
+    harness.run('mkdir')
+    work, msg, critical = harness.run('touch')
+    assert msg['result'] == 'success' and not critical
+    assert os.stat(harness.path_of(work['data']['target'])).st_size == 0
+    assert harness.dispatch('read')['data']['expect_size'] == 0
+
+
 def test_failure_message_names_the_call_that_failed(h):
     work = h.dispatch('read')
     os.remove(h.path_of(work['data']['target']))

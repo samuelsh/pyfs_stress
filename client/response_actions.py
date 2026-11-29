@@ -164,11 +164,9 @@ def delete(mount_point, incoming_data, **kwargs):
 
 def touch(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
-    # File will be only created if not exists otherwise EEXIST error returned
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-    fd = os.open(''.join([mount_point, incoming_data['target']]), flags)
-    os.write(fd, b'\0')
-    os.close(fd)
+    # Create only: EEXIST if the name exists. Writing nothing matters on a hot file, where a write may run between
+    # the create and any data the touch wrote, which would then land on top of it
+    os.close(os.open(''.join([mount_point, incoming_data['target']]), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     outgoing_data['dirsize'] = 4096  # This field is deprecated since we're counting dir size on server side
     # outgoing_data['uuid'] = incoming_data['uuid']
     return outgoing_data
