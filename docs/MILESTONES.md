@@ -382,7 +382,12 @@ files.
       saved after its last install, and with a `wheels/` directory (built
       once with `pip download ... --only-binary=:all: --python-version
       --platform`, see the README) clients install from it with
-      `--no-index`. For Python 3.9 / x86_64 that is 19 wheels.
+      `--no-index`. For Python 3.9 / x86_64 that is 19 wheels. Lab
+      (Nov 29 02:55, 180 s, seed 7, `logs/run33` holds the 20:15 run):
+      wheels built with the README command, the deploy installed from them
+      (venv step 0.65 s; 1.2 s online before), 10,415 operations, 0
+      critical errors, 782 verified reads of 1,788 (0.44), 0 suspected
+      lost truncates.
 - [x] README note on running the macOS controller with `TZ=` set: dropped.
       Not reproduced: `time.localtime` costs ~0.3 µs with `TZ` unset or set
       (Python 3.13, macOS 26).
