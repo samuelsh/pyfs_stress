@@ -8,6 +8,7 @@ import random
 import zmq
 import sys
 import socket
+import traceback
 
 from datetime import datetime, timezone
 from locking import FLock
@@ -20,6 +21,12 @@ from response_actions import response_action
 
 def timestamp():
     return datetime.now(timezone.utc).strftime('%Y/%m/%d %H:%M:%S.%f')
+
+
+def raised_at():
+    """'file:line' of the innermost frame of the exception being handled: the syscall that failed."""
+    frame = traceback.extract_tb(sys.exc_info()[2])[-1]
+    return f"{os.path.basename(frame.filename)}:{frame.lineno}"
 
 
 def build_message(result, action, data, time_stamp, error_code=None, error_message=None, path=None, line=None,
@@ -129,11 +136,10 @@ class Dynamo(object):
         except OSError as os_error:
             return build_message('failed', action, data, timestamp(), error_code=os_error.errno,
                                  error_message=os_error.strerror, path=work['data']['target'],
-                                 line=sys.exc_info()[-1].tb_lineno, mount_point=mount_point)
+                                 line=raised_at(), mount_point=mount_point)
         except Exception as unhandled_error:
             self.logger.exception(unhandled_error)
             return build_message('failed', action, data, timestamp(), error_message=str(unhandled_error),
-                                 path=work['data']['target'], line=sys.exc_info()[-1].tb_lineno,
-                                 mount_point=mount_point)
+                                 path=work['data']['target'], line=raised_at(), mount_point=mount_point)
         return build_message('success', action, data, timestamp(), path=work['data']['target'],
                              mount_point=mount_point)

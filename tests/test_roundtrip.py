@@ -110,6 +110,14 @@ def test_failure_message_uses_relative_target(h):
     assert msg['mount_point'] == h.mount_point
 
 
+def test_failure_message_names_the_call_that_failed(h):
+    work = h.dispatch('read')
+    os.remove(h.path_of(work['data']['target']))
+    file, line = h.execute(work)['linenum'].split(':')
+    with open(client_actions.__file__) as f:
+        assert file == 'response_actions.py' and 'open(' in f.readlines()[int(line) - 1]
+
+
 # --- data verification -------------------------------------------------------------------------------------------
 
 def test_clean_read_after_write_is_verified(h):
