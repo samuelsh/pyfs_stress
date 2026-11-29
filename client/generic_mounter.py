@@ -41,6 +41,7 @@ class Mounter:
         self.sudo = kwargs['sudo'] if 'sudo' in kwargs else True
         self.retrans = kwargs['retrans'] if 'retrans' in kwargs else 3
         self.timeout = kwargs['timeout'] if 'timeout' in kwargs else 600
+        self.mount_options = kwargs.get('mount_options') or ''
 
         try:
             self.vip_range = [ip for ip in ip_utils.range_ipv4(kwargs['start_vip'], kwargs['end_vip'])]
@@ -66,7 +67,8 @@ class Mounter:
         if 'nfs' in self.mount_type:
             mtype = self.mount_type.strip('nfs')
             shell_utils.ShellUtils.run_shell_command('mount',
-                                                     '{}:/{} {}'.format(self.server, self.export, mount_point),
+                                                     '-o {} {}:/{} {}'.format(self._nfs_options(mtype), self.server,
+                                                                              self.export, mount_point),
                                                      sudo=self.sudo)
         elif 'smb' in self.mount_type:
             with open(DYNAMO_PATH + "/client/smb_params.json") as f:
@@ -81,6 +83,12 @@ class Mounter:
             self.logger.error('mount failed! type: {0} server: {1} export: {2} mount point: {3}'.
                               format(self.mount_type, self.server, self.export, mount_point))
             raise RuntimeError
+
+    def _nfs_options(self, nfs_version):
+        options = 'nfsvers={},timeo={},retrans={}'.format(nfs_version, self.timeout, self.retrans)
+        if self.mount_options:
+            options += ',' + self.mount_options
+        return options
 
     def get_random_mountpoint(self):
         return random.choice(self.mount_points)
@@ -109,8 +117,8 @@ class Mounter:
                 try:
                     if not os.path.ismount(mount_point):
                         self.retry_method(shell_utils.ShellUtils.run_shell_command, 'mount',
-                                          '-o nfsvers={},timeo={},retrans={} {}:/{} {}'
-                                          .format(mtype, self.timeout, self.retrans, vip, export, mount_point),
+                                          '-o {} {}:/{} {}'.format(self._nfs_options(mtype), vip, export,
+                                                                   mount_point),
                                           sudo=True)
                 except RuntimeError as e:
                     self.logger.error("Mount error {} {}".format(socket.gethostname(), e))

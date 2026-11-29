@@ -1,12 +1,11 @@
 import xxhash
 import os
 import random
-import shutil
 import errno
 import fcntl
-# import data_operations.data_generators
+import struct
 import sys
-import mmap
+from stat import S_ISDIR
 from timeit import default_timer as timer
 
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
@@ -14,8 +13,6 @@ from config import error_codes
 
 __author__ = "samuels"
 
-PATTERN_2 = b'0123456789ABCDEF'
-PATTERN = b'1234999988884321'
 MAX_DIR_SIZE = 128 * 1024
 INLINE = INLINE_MAX_SIZE = 3499
 KB1 = 1024
@@ -36,34 +33,116 @@ GB512 = (GB1 * 512)  # level 2 can map up to 256GB
 TB128 = (TB1 * 128)  # level 3 can map up to 128TB
 ZERO_PADDING_START = 128 * MB1  # 128MB
 MAX_FILE_SIZE = TB1 + MB1
-DATA_PATTERN_A = {'pattern': PATTERN, 'repeats': KB4 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB4 // len(PATTERN))).intdigest()}
-DATA_PATTERN_B = {'pattern': PATTERN, 'repeats': KB8 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB8 // len(PATTERN))).intdigest()}
-DATA_PATTERN_C = {'pattern': PATTERN, 'repeats': KB16 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB16 // len(PATTERN))).intdigest()}
-DATA_PATTERN_D = {'pattern': PATTERN, 'repeats': KB32 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB32 // len(PATTERN))).intdigest()}
-DATA_PATTERN_E = {'pattern': PATTERN, 'repeats': KB64 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB64 // len(PATTERN))).intdigest()}
-DATA_PATTERN_F = {'pattern': PATTERN, 'repeats': KB128 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB128 // len(PATTERN))).intdigest()}
-DATA_PATTERN_G = {'pattern': PATTERN, 'repeats': KB256 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB256 // len(PATTERN))).intdigest()}
-DATA_PATTERN_H = {'pattern': PATTERN, 'repeats': KB512 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (KB512 // len(PATTERN))).intdigest()}
-DATA_PATTERN_I = {'pattern': PATTERN, 'repeats': MB1 // len(PATTERN),
-                  'checksum': xxhash.xxh64(PATTERN * (MB1 // len(PATTERN))).intdigest()}
-
 PADDING = [0, ZERO_PADDING_START]
 OFFSETS_LIST = [0, INLINE, KB1, KB4, MB1, MB512, GB1, GB256, GB512, TB1]
-DATA_PATTERNS_LIST = [DATA_PATTERN_A, DATA_PATTERN_B, DATA_PATTERN_C, DATA_PATTERN_D, DATA_PATTERN_E, DATA_PATTERN_F,
-                      DATA_PATTERN_G, DATA_PATTERN_H, DATA_PATTERN_I]
-# DATA_PATTERNS_LIST = [DATA_PATTERN_I]
+CHUNK_SIZES = [KB4, KB8, KB16, KB32, KB64, KB128, KB256, KB512, MB1]
+
+# Every 4 KB block of a write repeats a stamp naming the run, the write and the block's own file offset. Data that
+# landed in the wrong file or offset, was left over from another write or run, or is torn, hashes differently and
+# can be told apart when the read is diagnosed.
+BLOCK = KB4
+STAMP = struct.Struct('>8sQQQ')
+STAMP_MAGIC = b'PYFSBLK1'
+STAMPS_PER_BLOCK = BLOCK // STAMP.size
+
+
+def stamped(run_id, write_id, offset, size):
+    return b''.join(STAMP.pack(STAMP_MAGIC, run_id, write_id, offset + i) * STAMPS_PER_BLOCK
+                    for i in range(0, size, BLOCK))
+
+
+def describe_block(buf, at):
+    """What the block read at file offset `at` holds."""
+    if not buf:
+        return {'at': at, 'kind': 'eof'}
+    if not buf.strip(b'\0'):
+        return {'at': at, 'kind': 'zeros', 'len': len(buf)}
+    head = buf[:STAMP.size]
+    if head.startswith(STAMP_MAGIC) and buf == head * STAMPS_PER_BLOCK:
+        _, run_id, write_id, offset = STAMP.unpack(head)
+        return {'at': at, 'kind': 'stamp', 'run_id': run_id, 'write_id': write_id, 'offset': offset}
+    return {'at': at, 'kind': 'torn' if STAMP_MAGIC in buf else 'unknown', 'len': len(buf)}
+
+
+SCRUB_LEN = KB64
+SCRUB_NEAR = MB1 * 4  # earlier sequential writes lie just before the last one
+
+
+def check_region(buf, at, run_id):
+    """Every byte of buf (read at file offset `at`) must be zero or part of a stamp of run_id naming its own 4 KB
+    unit. Writes start at any byte, so an overlapping write or a truncate may cut a stamp: up to a stamp's length
+    of anything is accepted before an intact stamp, after one, and at the region's ends, and a broken stamp counts
+    as cut if another starts inside it or none follows it (misplaced or foreign data repeats its stamp). Returns
+    the first bad spot (None if clean), the number of intact stamps and their highest write id."""
+    stamps, max_write, end, search = 0, 0, 0, 0
+    while True:
+        p = buf.find(STAMP_MAGIC, search)
+        if p < 0 or p + STAMP.size > len(buf):
+            p = len(buf)
+        mid = buf[end + STAMP.size - 1:max(0, p - STAMP.size + 1)]
+        zeros = len(mid) - len(mid.lstrip(b'\0'))
+        if zeros < len(mid):
+            return {'at': at + end + STAMP.size - 1 + zeros, 'kind': 'unknown'}, stamps, max_write
+        if p == len(buf):
+            return None, stamps, max_write
+        _, run, write_id, unit = STAMP.unpack_from(buf, p)
+        into = at + p - unit
+        if run == run_id and write_id and 0 <= into < BLOCK and not into % STAMP.size:
+            stamps, max_write, end, search = stamps + 1, max(max_write, write_id), p + STAMP.size, p + STAMP.size
+            continue
+        inner = buf.find(STAMP_MAGIC, p + 1, p + STAMP.size)
+        if inner >= 0:
+            search = inner
+        elif not buf.startswith(STAMP_MAGIC, p + STAMP.size):
+            end = search = p + STAMP.size
+        else:
+            return {'at': at + p, 'kind': 'stamp', 'run_id': run, 'write_id': write_id, 'offset': unit}, stamps, \
+                max_write
+
+
+def scrub(f, size, last_write_at, run_id):
+    """Check a region outside the read's range: next to the last write half the time, else anywhere."""
+    if random.random() < 0.5:
+        at = max(0, last_write_at - int(random.random() * SCRUB_NEAR))
+    else:
+        at = int(random.random() * size)
+    f.seek(at)
+    bad, stamps, max_write = check_region(f.read(SCRUB_LEN), at, run_id)
+    result = {'at': at, 'stamps': stamps, 'max_write': max_write}
+    if bad:
+        result['bad'] = bad
+    return result
+
+
+def first_bad_block(buf, expected, offset):
+    for i in range(0, len(expected), BLOCK):
+        if buf[i:i + BLOCK] != expected[i:i + BLOCK]:
+            return describe_block(buf[i:i + BLOCK], offset + i)
+    return None
 
 
 class DynamoException(EnvironmentError):
     pass
+
+
+def acquire_lock(flock, fd, lock_type, length, offset):
+    try:
+        flock.lockf(fd, lock_type, length, offset, 0)
+    except OSError as os_error:
+        if os_error.errno in (errno.EAGAIN, errno.EACCES):
+            raise DynamoException(error_codes.LOCK_CONTENTION, "Byte range is locked by another process")
+        raise
+
+
+def release_lock(flock, fd, length, offset):
+    try:
+        flock.lockf(fd, fcntl.LOCK_UN, length, offset, 0)
+    except OSError as os_error:
+        # Linux reports any non-granted NLM UNLOCK reply as ENOLCK, including NLM4_STALE_FH for a file that was
+        # removed or replaced while it was open
+        if os_error.errno == errno.ENOLCK:
+            raise DynamoException(error_codes.UNLOCK_FAILED, "Unlock was not granted by the lock server")
+        raise
 
 
 class DataPatterns:
@@ -101,30 +180,33 @@ def response_action(action, mount_point, incoming_data, **kwargs):
         "write": write,
         "rename": rename,
         "rename_exist": rename_exist,
-        "truncate": truncate
+        "rename_dir": rename_dir,
+        "rmdir": rmdir,
+        "truncate": truncate,
+        "symlink": symlink,
+        "readlink": readlink,
+        "link": link,
     }[action](mount_point, incoming_data, **kwargs)
 
 
 def mkdir(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
-    os.mkdir('/'.join([mount_point, incoming_data['target']]))
+    os.mkdir(''.join([mount_point, incoming_data['target']]))
     outgoing_data['dirsize'] = 0
     return outgoing_data
 
 
 def list_dir(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
-    os.listdir(''.join([mount_point, incoming_data['target']]))
-    return outgoing_data
+    listing = {'names': [], 'dirs': []}
+    with os.scandir(''.join([mount_point, incoming_data['target']])) as entries:
+        for e in entries:
+            listing['dirs' if e.is_dir(follow_symlinks=False) else 'names'].append(e.name)
+    return listing
 
 
 def delete(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
-    flock = kwargs['flock']
-    f_path = ''.join([mount_point, incoming_data['target']])
-    with open(f_path, 'rb') as fp:
-        flock.release(fp.fileno(), 0, os.path.getsize(f_path))
-    os.remove(f_path)
+    os.remove(''.join([mount_point, incoming_data['target']]))
     outgoing_data['uuid'] = incoming_data['uuid']
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data
@@ -132,36 +214,42 @@ def delete(mount_point, incoming_data, **kwargs):
 
 def touch(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
-    # File will be only created if not exists otherwise EEXIST error returned
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-    fd = os.open(''.join([mount_point, incoming_data['target']]), flags)
-    os.write(fd, b'\0')
-    os.close(fd)
+    # Create only: EEXIST if the name exists. Writing nothing matters on a hot file, where a write may run between
+    # the create and any data the touch wrote, which would then land on top of it
+    os.close(os.open(''.join([mount_point, incoming_data['target']]), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     outgoing_data['dirsize'] = 4096  # This field is deprecated since we're counting dir size on server side
     # outgoing_data['uuid'] = incoming_data['uuid']
     return outgoing_data
 
 
+def observed(st):
+    """Inode, size and link count the client saw, checked by the controller."""
+    return {'ino': st.st_ino, 'seen_size': st.st_size, 'nlink': st.st_nlink}
+
+
 def stat(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
-    os.stat(''.join([mount_point, incoming_data['target']]))
+    outgoing_data = observed(os.stat(''.join([mount_point, incoming_data['target']])))
     outgoing_data['uuid'] = incoming_data['uuid']
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data
 
 
 def read(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
     flock = kwargs['flock']
     offset = incoming_data['offset']
-    chunk_size = incoming_data['repeats']
+    chunk_size = incoming_data['chunk_size']
     f_path = ''.join([mount_point, incoming_data['target']])
     with open(f_path, 'rb') as f:
+        outgoing_data = observed(os.fstat(f.fileno()))
         f.seek(offset)
-        flock.lockf(f.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB, chunk_size, offset, 0)
+        acquire_lock(flock, f.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB, chunk_size, offset)
         buf = f.read(chunk_size)
-        flock.lockf(f.fileno(), fcntl.LOCK_UN, chunk_size, offset)
+        release_lock(flock, f.fileno(), chunk_size, offset)
         outgoing_data['hash'] = xxhash.xxh64(buf).intdigest()
+        if chunk_size and outgoing_data['hash'] != incoming_data['hash']:
+            expected = stamped(incoming_data['run_id'], incoming_data['write_id'], offset, chunk_size)
+            outgoing_data['bad_block'] = first_bad_block(buf, expected, offset)
+        outgoing_data['scrub'] = scrub(f, outgoing_data['seen_size'], offset, incoming_data['run_id'])
         outgoing_data['offset'] = offset
         outgoing_data['chunk_size'] = chunk_size
         outgoing_data['uuid'] = incoming_data['uuid']
@@ -173,27 +261,25 @@ def read(mount_point, incoming_data, **kwargs):
 def write(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
     flock = kwargs['flock']
-    io_mode = 'rb+'
     if incoming_data['io_type'] == 'sequential':
         offset = incoming_data['offset'] + incoming_data['data_pattern_len']
     else:
         # speed up thing by replacing python's slow randint():
         # https://eli.thegreenplace.net/2018/slow-and-fast-methods-for-generating-random-integers-in-python/
         offset = int(random.random() * MAX_FILE_SIZE)
-    pattern_index = int(random.random() * len(DATA_PATTERNS_LIST))
-    data_pattern = DATA_PATTERNS_LIST[pattern_index]
-    pattern_to_write = data_pattern['pattern'] * data_pattern['repeats']
-    data_hash = data_pattern['checksum']
+    chunk_size = CHUNK_SIZES[int(random.random() * len(CHUNK_SIZES))]
+    pattern_to_write = stamped(incoming_data['run_id'], incoming_data['write_id'], offset, chunk_size)
+    data_hash = xxhash.xxh64(pattern_to_write).intdigest()
     file_path = ''.join([mount_point, incoming_data['target']])
-    if not os.path.exists(file_path):
-        io_mode = 'w+b'
-    with open(file_path, io_mode) as f:
-        flock.lockf(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, data_pattern['repeats'], offset, 0)
+    # Create a missing file without O_TRUNC: two writers racing to create it must not wipe each other's data
+    with os.fdopen(os.open(file_path, os.O_RDWR | os.O_CREAT, 0o666), 'r+b') as f:
+        outgoing_data.update(observed(os.fstat(f.fileno())))
+        acquire_lock(flock, f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, chunk_size, offset)
         f.seek(offset)
         f.write(pattern_to_write)
         # f.flush()
         # os.fsync(f.fileno())
-        flock.lockf(f.fileno(), fcntl.LOCK_UN, data_pattern['repeats'], offset)
+        release_lock(flock, f.fileno(), chunk_size, offset)
         #  Checking if original data pattern and pattern on disk are the same
         # f.seek(offset)
         # buf = f.read(len(pattern_to_write))
@@ -201,9 +287,7 @@ def write(mount_point, incoming_data, **kwargs):
         # if read_hash != data_hash:
         #     outgoing_data['dynamo_error'] = error_codes.HASHERR
         #     outgoing_data['bad_hash'] = read_hash
-        # fcntl.lockf(f.fileno(), fcntl.LOCK_UN, data_pattern['repeats'], offset)
-    outgoing_data['data_pattern'] = data_pattern['pattern'].decode()
-    outgoing_data['chunk_size'] = data_pattern['repeats']
+    outgoing_data['chunk_size'] = chunk_size
     outgoing_data['hash'] = data_hash
     outgoing_data['offset'] = offset
     outgoing_data['uuid'] = incoming_data['uuid']
@@ -214,13 +298,11 @@ def write(mount_point, incoming_data, **kwargs):
 
 def rename(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
-    fullpath = incoming_data['target'].split('/')[1:]
-    dirpath = fullpath[0]
-    fname = fullpath[1]
+    target = incoming_data['target']
     dst_mount_point = kwargs['dst_mount_point']
     outgoing_data['rename_dest'] = incoming_data['rename_dest']
-    os.rename('/'.join([mount_point, dirpath, fname]),
-              '/'.join([dst_mount_point, dirpath, incoming_data['rename_dest']]))
+    os.rename(mount_point + target,
+              '/'.join([dst_mount_point + os.path.dirname(target), incoming_data['rename_dest']]))
     outgoing_data['uuid'] = incoming_data['uuid']
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data
@@ -230,20 +312,50 @@ def rename_exist(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
     src_path = incoming_data['rename_source']
     dst_path = incoming_data['rename_dest']
-    src_dirpath = src_path.split('/')[1]
-    src_fname = src_path.split('/')[2]
-    dst_dirpath = dst_path.split('/')[1]
-    dst_fname = dst_path.split('/')[2]
-    if src_fname == dst_fname:
+    if os.path.basename(src_path) == os.path.basename(dst_path):
         raise DynamoException(error_codes.SAMEFILE, "Error: Trying to move file into itself.", src_path)
-    dst_mount_point = kwargs['dst_mount_point']
-    shutil.move('/'.join([mount_point, src_dirpath, src_fname]),
-                '/'.join([dst_mount_point, dst_dirpath, dst_fname]))
+    # not shutil.move: when rename fails it copies over the destination in place, which is no rename at all
+    os.rename(mount_point + src_path, kwargs['dst_mount_point'] + dst_path)
     outgoing_data['rename_source'] = src_path
     outgoing_data['rename_dest'] = dst_path
     outgoing_data['uuid'] = incoming_data['uuid']
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data
+
+
+def rename_dir(mount_point, incoming_data, **kwargs):
+    target = incoming_data['target']
+    os.rename(mount_point + target,
+              '/'.join([kwargs['dst_mount_point'] + os.path.dirname(target), incoming_data['new_name']]))
+    return {}
+
+
+def symlink(mount_point, incoming_data, **kwargs):
+    # an absolute link goes through this worker's mount; every client mounts the same VIPs at the same paths
+    text = mount_point + incoming_data['link_to'] if incoming_data['absolute'] else incoming_data['link_to']
+    os.symlink(text, mount_point + incoming_data['target'])
+    return {'text': text}
+
+
+def readlink(mount_point, incoming_data, **kwargs):
+    path = mount_point + incoming_data['target']
+    outgoing_data = {'text': os.readlink(path)}
+    try:
+        st = os.stat(path)
+        outgoing_data['follow_ino'], outgoing_data['follow_dir'] = st.st_ino, S_ISDIR(st.st_mode)
+    except OSError as e:
+        outgoing_data['follow_errno'] = e.errno
+    return outgoing_data
+
+
+def link(mount_point, incoming_data, **kwargs):
+    os.link(mount_point + incoming_data['target'], kwargs['dst_mount_point'] + incoming_data['link_dest'])
+    return {}
+
+
+def rmdir(mount_point, incoming_data, **kwargs):
+    os.rmdir(mount_point + incoming_data['target'])
+    return {}
 
 
 def truncate(mount_point, incoming_data, **kwargs):
@@ -254,6 +366,7 @@ def truncate(mount_point, incoming_data, **kwargs):
     fp = None
     try:
         fp = open(''.join([mount_point, incoming_data['target']]), 'r+b')
+        outgoing_data.update(observed(os.fstat(fp.fileno())))
         # flock.lockf(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         fp.truncate(offset)
         fp.flush()
@@ -277,89 +390,3 @@ def truncate(mount_point, incoming_data, **kwargs):
     outgoing_data['tid'] = incoming_data['tid']
     return outgoing_data
 
-
-def read_direct(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
-    flock = kwargs['flock']
-    fd = None
-    try:
-        f_path = "{0}{1}".format(mount_point, incoming_data['target'])
-        fd = os.open(f_path, os.O_RDONLY | os.O_DIRECT)
-        mmap_buf = mmap.mmap(fd, 0, prot=mmap.PROT_READ)
-        offset = incoming_data['offset']
-        chunk_size = incoming_data['repeats']
-        mmap_buf.seek(offset)
-        flock.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, chunk_size, offset)
-        buf = mmap_buf.read(chunk_size)
-        flock.lockf(fd, fcntl.LOCK_UN)
-        os.close(fd)
-    except (IOError, OSError) as env_error:
-        if fd:
-            os.close(fd)
-        raise env_error
-    hasher = xxhash.xxh64()
-    hasher.update(buf)
-    outgoing_data['hash'] = hasher.hexdigest()
-    outgoing_data['offset'] = offset
-    outgoing_data['chunk_size'] = chunk_size
-    outgoing_data['uuid'] = incoming_data['uuid']
-    outgoing_data['tid'] = incoming_data['tid']
-    return outgoing_data
-
-
-def write_direct(mount_point, incoming_data, **kwargs):
-    outgoing_data = {}
-    hasher = xxhash.xxh64()
-    fp = None
-    if incoming_data['io_type'] == 'sequential':
-        offset = incoming_data['offset'] + incoming_data['data_pattern_len']
-    else:
-        padding = random.choice(PADDING)
-        base_offset = random.choice(OFFSETS_LIST) + padding
-        offset = base_offset + random.randint(base_offset, MAX_FILE_SIZE)
-    data_pattern = random.choice(DATA_PATTERNS_LIST)
-    pattern_to_write = data_pattern['pattern'] * data_pattern['repeats']
-    hasher.update(pattern_to_write)
-    data_hash = hasher.hexdigest()
-    try:
-        fp = os.open("{0}{1}".format(mount_point, incoming_data['target']), os.O_WRONLY | os.O_DIRECT)
-        fcntl.lockf(fp, fcntl.LOCK_EX | fcntl.LOCK_NB, data_pattern['repeats'], offset, 0)
-        os.lseek(fp, offset, os.SEEK_SET)
-        pattern_len = data_pattern['repeats']
-        aligned_pattern_len = pattern_len if not pattern_len % 2 else pattern_len + 1  # write pattern needs to be
-        #  stored in allgned memory buffer
-        mmap_buf = mmap.mmap(-1, int(aligned_pattern_len), prot=mmap.PROT_WRITE)
-        mmap_buf.write(data_pattern['pattern'] * aligned_pattern_len)
-        os.write(fp, mmap_buf)
-        os.fsync(fp)
-        #  Checking if original data pattern and pattern on disk are the same
-        os.lseek(fp, offset, os.SEEK_SET)
-        buf = os.read(fp, data_pattern['repeats'])
-        hasher = xxhash.xxh64()
-        hasher.update(buf)
-        read_hash = hasher.hexdigest()
-        if read_hash != data_hash:
-            outgoing_data['dynamo_error'] = error_codes.HASHERR
-            outgoing_data['bad_hash'] = read_hash
-        fcntl.lockf(fp, fcntl.LOCK_UN)
-        os.close(fp)
-    except (IOError, OSError) as env_error:
-        if fp:
-            try:
-                fcntl.lockf(fp, fcntl.LOCK_UN)
-            except OSError as os_err:
-                if os_err.errno == errno.ENOLCK:
-                    pass
-                else:
-                    os.close(fp)
-                    raise os_err
-            os.close(fp)
-        raise env_error
-    outgoing_data['data_pattern'] = data_pattern['pattern']
-    outgoing_data['chunk_size'] = data_pattern['repeats']
-    outgoing_data['hash'] = data_hash
-    outgoing_data['offset'] = offset
-    outgoing_data['uuid'] = incoming_data['uuid']
-    outgoing_data['io_type'] = incoming_data['io_type']
-    outgoing_data['tid'] = incoming_data['tid']
-    return outgoing_data

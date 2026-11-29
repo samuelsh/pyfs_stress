@@ -22,26 +22,30 @@ formatters = {
 }
 
 
+CLIENT_LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'logs')
+
+
 class PUBLogger:
+    """Warnings and above go to the controller; PUB drops messages silently once its queue fills, so per-operation
+    DEBUG lines stay in a local per-process file that the controller fetches at cleanup."""
     def __init__(self, host, port=config.PUBSUB_LOGGER_PORT):
         self._logger = logging.getLogger(socket.gethostname())
         self._logger.setLevel(logging.DEBUG)
+        # Forked pool workers inherit the parent's handlers, including its ZMQ socket, which must not be shared
+        self._logger.handlers.clear()
         self.ctx = zmq.Context()
         self.pub = self.ctx.socket(zmq.PUB)
         self.pub.connect('tcp://{0}:{1}'.format(host, port))
-        # create console handler and set level to info
-        # handler = logging.StreamHandler(sys.stdout)
         self._handler = PUBHandler(self.pub)
         self._handler.formatters = formatters
+        self._handler.setLevel(logging.WARNING)
         self._logger.addHandler(self._handler)
 
-        # create debug file handler and set level to debug, file will rotate each 100MB
-        # handler = handlers.RotatingFileHandler(os.path.join("/pyfs_stress_client", "client_local_debug.log"), "w",
-        #                                        100 * 1024 * 1024, 10)
-        # handler.setLevel(logging.DEBUG)
-        # formatter = logging.Formatter("%(asctime)s;%(levelname)s - %(message)s")
-        # handler.setFormatter(formatter)
-        # self._logger.addHandler(handler)
+        os.makedirs(CLIENT_LOG_DIR, exist_ok=True)
+        handler = handlers.RotatingFileHandler(os.path.join(CLIENT_LOG_DIR, f"client_debug_{os.getpid()}.log"),
+                                               maxBytes=50 * 1024 * 1024, backupCount=2)
+        handler.setFormatter(logging.Formatter("%(asctime)s;%(levelname)s - %(message)s"))
+        self._logger.addHandler(handler)
 
     @property
     def logger(self):

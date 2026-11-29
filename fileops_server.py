@@ -11,14 +11,13 @@ import argparse
 import atexit
 import json
 import os
+import shlex
 import socket
 import sys
 import errno
-import redis
 import config
 from multiprocessing import Event
 from multiprocessing import Process
-from config.redis_config import redis_config
 from logger.pubsub_logger import SUBLogger
 from logger.server_logger import ConsoleLogger
 from server.async_controller import Controller
@@ -79,17 +78,38 @@ def get_args():
     parser.add_argument('-e', '--export', type=str, default="/", help="NFS export name")
     parser.add_argument('--start_vip', type=str, help="Start VIP address range")
     parser.add_argument('--end_vip', type=str, help="End VIP address range")
-    parser.add_argument('--tenants', action="store_true", help="Enable MultiTenancy")
     parser.add_argument('-m', '--mtype', type=str, default='nfs3', choices=['nfs3', 'nfs4', 'nfs4.1', 'smb1', 'smb2',
                                                                             'smb3'], help='Mount type')
-    parser.add_argument('-l', '--locking', type=str, help='Locking Type', choices=['native', 'application', 'off'],
+    parser.add_argument('-l', '--locking', type=str, help='Locking Type', choices=['native', 'off'],
                         default="native")
     parser.add_argument('--seed', type=int, default=None,
                         help="Random seed for reproducibility. Logged at startup.")
     parser.add_argument('--strict', action='store_true',
                         help="Fail fast on first unexpected filesystem error")
+    parser.add_argument('--duration', type=int, default=None,
+                        help="Stop the run after this many seconds (default: run until stopped)")
+    parser.add_argument('--lookupcache', type=str, default='none', choices=['none', 'pos', 'all'],
+                        help="NFS lookup cache mode (default: %(default)s). With the cache enabled a mount can resolve "
+                             "a name to a renamed/deleted file for up to acdirmax seconds, so names changed within "
+                             "that window are not checked, nor the data of files renamed within it")
+    parser.add_argument('--mount_options', type=str, default='',
+                        help="Extra comma separated NFS mount options for clients")
+    parser.add_argument('--verify', type=str, metavar='EXPECTED_STATE',
+                        help="Instead of a workload, re-read every file listed in an expected_state_*.jsonl written "
+                             "at the end of an earlier run (e.g. after a failover or upgrade) and check its data, "
+                             "inode and size")
     args = parser.parse_args()
+    args.mount_options = ','.join(filter(None, ['lookupcache=' + args.lookupcache, args.mount_options]))
     return args
+
+
+def name_cache_s(mount_options):
+    """How long a client mounted with these NFS options may resolve a name as it was: acdirmax unless the lookup
+    cache is off. Later options override earlier ones, as for mount(8)."""
+    opts = dict((o.split('=', 1) + [''])[:2] for o in mount_options.split(',') if o)
+    if opts.get('lookupcache', 'all') == 'none' or 'noac' in opts:
+        return 0
+    return int(opts.get('acdirmax', opts.get('actimeo', 60)))
 
 
 def load_config():
@@ -98,13 +118,24 @@ def load_config():
     return test_config
 
 
+# Client processes are found through the process group of the Python process running dynamo_starter: pool workers
+# started by forkserver do not carry its name, and matching on "dynamo" alone also hits anything run from the client
+# directory (e.g. a controller using the client venv). When the controller host is also a client, the controller's own
+# ssh launcher carries the starter command line too, so the executable must be Python. "-ww": without it ps cuts
+# command lines at $COLUMNS.
+STARTER_MATCH = "tolower($2) ~ /python[0-9.]*$/ && /[d]ynamo_starter/"
+CLIENT_GROUPS = f"ps -wweo pgid=,args= | awk '{STARTER_MATCH} {{print $1}}' | sort -u"
+COUNT_CLIENT_PROCESSES_CMD = (f"ps -wweo pgid=,args= | awk '{{n[$1]++}} {STARTER_MATCH} {{s[$1]}} "
+                              "END {t=0; for (g in s) t+=n[g]; print t}'")
+KILL_CLIENTS_CMD = f"for g in $({CLIENT_GROUPS}); do kill -9 -- -$g; done"
+
+
 def wait_clients_to_start(clients, timeout=120):
-    cmd_line = "ps aux | grep dynamo | grep -v grep | wc -l"
     deadline = time.time() + timeout
     while True:
         total_processes = 0
         for client in clients:
-            outp = ShellUtils.run_shell_remote_command(client, cmd_line)
+            outp = ShellUtils.run_shell_remote_command(client, COUNT_CLIENT_PROCESSES_CMD)
             num_processes_per_client = int(outp)
             logger.info(f"SSH command response with {num_processes_per_client} processes on client {client}")
             total_processes += num_processes_per_client
@@ -140,6 +171,22 @@ def _run_remote_logged(host, cmd):
         logger.info(f"  [{host}] {stdout.decode().strip()}")
 
 
+WHEELS_DIR = 'wheels'
+
+
+def venv_setup_command(venv_path, requirements, wheels=None):
+    """Shell command creating the client venv and installing `requirements` into it, from the `wheels` directory
+    only (no network) when given. pip runs only when `requirements` differs from what the venv last installed."""
+    pip = f'{venv_path}/bin/pip'
+    if wheels:
+        install = f'{pip} install -q --no-index --find-links {wheels} -r {requirements}'
+    else:
+        install = f'{pip} install -q --upgrade pip setuptools wheel && {pip} install -q -r {requirements}'
+    installed = f'{venv_path}/installed-requirements.txt'
+    return (f'(test -d {venv_path} || python3 -m venv {venv_path}) && '
+            f'(cmp -s {requirements} {installed} || ({install} && cp {requirements} {installed}))')
+
+
 def deploy_clients(clients, access):
     """
     Args:
@@ -149,6 +196,9 @@ def deploy_clients(clients, access):
     Returns: None
 
     """
+    offline = os.path.isdir(WHEELS_DIR)
+    if offline:
+        logger.info(f"Installing client packages from {WHEELS_DIR}/ only")
     rsa_pub_key = ensure_ssh_key(SSH_PUB_KEY_PATH)
     priv_key_path = SSH_PUB_KEY_PATH.rsplit('.pub', 1)[0]
     for client in clients:
@@ -157,36 +207,83 @@ def deploy_clients(clients, access):
                                  access['password'], key_filename=priv_key_path)
         logger.info(f"Deploying to {client}")
         ShellUtils.run_shell_remote_command_no_exception(client, 'mkdir -p {}'.format(config.DYNAMO_PATH))
+        ShellUtils.run_shell_remote_command_no_exception(client, 'rm -rf {}/logs'.format(config.DYNAMO_PATH))
         for subdir in ('client', 'config', 'logger', 'utils'):
             ShellUtils.run_shell_command('rsync',
                                          '-avz {} {}:{}'.format(subdir, client, config.DYNAMO_PATH))
         ShellUtils.run_shell_command('rsync',
                                      '-avz requirements.txt {}:{}'.format(client, config.DYNAMO_PATH))
+        if offline:
+            ShellUtils.run_shell_command('rsync', '-az --delete {} {}:{}'.format(WHEELS_DIR, client, config.DYNAMO_PATH))
         ShellUtils.run_shell_remote_command_no_exception(client, 'chmod +x {}'.format(config.DYNAMO_BIN_PATH))
         logger.info(f"Setting up venv on {client}")
         venv_path = config.DYNAMO_PATH + '/.venv'
-        _run_remote_logged(client, f'test -d {venv_path} || python3 -m venv {venv_path}')
-        _run_remote_logged(client, f'{venv_path}/bin/pip install -q --upgrade pip setuptools wheel')
-        _run_remote_logged(client, f'{venv_path}/bin/pip install -q -r {config.DYNAMO_PATH}/requirements.txt')
+        _run_remote_logged(client, venv_setup_command(venv_path, f'{config.DYNAMO_PATH}/requirements.txt',
+                                                      f'{config.DYNAMO_PATH}/{WHEELS_DIR}' if offline else None))
         _run_remote_logged(client, f'{venv_path}/bin/python3 -c "import zmq; print(zmq.__version__)"')
 
 
-def run_clients(cluster, clients, export, mtype, start_vip, end_vip, locking_type):
-    controller = socket.gethostbyname(socket.gethostname())
+def client_environment(controller_ip):
+    """Settings clients must share with the controller. Clients read them from their environment at import time and
+    remote SSH sessions do not inherit ours, so they are passed explicitly."""
+    return {
+        'CTRL_MSG_PORT': config.CTRL_MSG_PORT,
+        'PUBSUB_LOGGER_PORT': config.PUBSUB_LOGGER_PORT,
+        'MAX_WORKERS_PER_CLIENT': config.MAX_WORKERS_PER_CLIENT,
+    }
+
+
+def build_client_command(controller, cluster, export, mtype, locking_type, start_vip=None, end_vip=None,
+                         mount_options=''):
+    env = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in client_environment(controller).items())
     venv_python = config.DYNAMO_PATH + '/.venv/bin/python3'
-    dynamo_cmd_line = "{} {} --controller {} --server {} --export {} --mtype {} --start_vip {} --end_vip {} " \
-                      "--locking {}".format(venv_python, config.DYNAMO_BIN_PATH, controller, cluster, export, mtype,
-                                            start_vip, end_vip, locking_type)
+    dynamo_cmd_line = "env {} {} {} --controller {} --server {} --export {} --mtype {} --locking {}".format(
+        env, venv_python, config.DYNAMO_BIN_PATH, controller, cluster, export, mtype, locking_type)
+    if start_vip and end_vip:
+        dynamo_cmd_line += " --start_vip {} --end_vip {}".format(start_vip, end_vip)
+    if mount_options:
+        dynamo_cmd_line += " --mount_options {}".format(shlex.quote(mount_options))
+    return dynamo_cmd_line
+
+
+def run_clients(cluster, clients, export, mtype, start_vip, end_vip, locking_type, mount_options=''):
+    controller = socket.gethostbyname(socket.gethostname())
+    dynamo_cmd_line = build_client_command(controller, cluster, export, mtype, locking_type, start_vip, end_vip,
+                                           mount_options)
     for client in clients:
         ShellUtils.run_shell_remote_command_background(client, dynamo_cmd_line)
     wait_clients_to_start(clients)
 
 
-def run_controller(event, dir_tree, test_config, clients_ready_event):
-    Controller(event, dir_tree, test_config, clients_ready_event).run()
+EXIT_OK = 0
+EXIT_CRITICAL_ERRORS = 1
+EXIT_CRASH = 2
 
 
-def run_sub_logger(ip):
+def run_controller(event, test_config, clients_ready_event, file_names=None, seed=None, strict=False,
+                   port=config.CTRL_MSG_PORT, verify=None):
+    """Controller process entry point. Arguments must stay picklable: the DirTree and the journal are built here
+    so the process also works with the 'spawn' and 'forkserver' start methods."""
+    from server.journal import OperationJournal
+    if seed is not None:
+        random.seed(seed)
+    try:
+        journal = OperationJournal()
+        logger.info(f"Operation journal: {journal.path}")
+        test_config = dict(test_config, _journal=journal, _strict=strict)
+        if verify:
+            with open(verify) as f:
+                test_config['_verify_entries'] = [json.loads(line) for line in f]
+            logger.info(f"Verifying {len(test_config['_verify_entries'])} files from {verify}")
+        controller = Controller(event, dirtree.DirTree(file_names), test_config, clients_ready_event, port=port)
+        controller.run()
+    except Exception:
+        logger.exception("Controller crashed")
+        sys.exit(EXIT_CRASH)
+    sys.exit(EXIT_CRITICAL_ERRORS if controller.critical_errors else EXIT_OK)
+
+
+def run_sub_logger(ip, stop_event):
     import zmq
     try:
         sub_logger = SUBLogger(ip)
@@ -223,7 +320,14 @@ def cleanup(clients=None):
     if clients:
         for client in clients:
             logger.info(f"{client}: Killing workers")
-            ShellUtils.run_shell_remote_command_no_exception(client, 'pkill -9 -f dynamo')
+            ShellUtils.run_shell_remote_command_no_exception(client, KILL_CLIENTS_CMD)
+            logger.info(f"{client}: Fetching client debug logs to logs/clients/{client}")
+            os.makedirs(os.path.join('logs', 'clients', client), exist_ok=True)
+            try:
+                ShellUtils.run_shell_command('rsync', '-az {}:{}/logs/ logs/clients/{}/'.format(
+                    client, config.DYNAMO_PATH, client))
+            except Exception as e:
+                logger.warning(f"{client}: failed to fetch client logs: {e}")
             logger.info(f"{client}: Unmounting")
             ShellUtils.run_shell_remote_command_no_exception(client, 'sudo umount -fl /mnt/{}'.format('VFS*'))
             logger.info(f"{client}: Removing mountpoint folder/s")
@@ -231,14 +335,11 @@ def cleanup(clients=None):
 
 
 def main():
-    from server.journal import OperationJournal
-
     file_names = None
     clients_ready_event = multiprocessing.Manager().Event()
     args = get_args()
 
     seed = args.seed if args.seed is not None else int(time.time() * 1000) % (2**31)
-    random.seed(seed)
     logger.info(f"Random seed: {seed} (use --seed {seed} to reproduce)")
 
     try:
@@ -247,15 +348,12 @@ def main():
     except IOError as io_error:
         if io_error.errno == errno.ENOENT:
             pass
-    dir_tree = dirtree.DirTree(file_names)
     logger.debug(f"{__name__} Logger initialised {logger}")
     atexit.register(cleanup, clients=args.clients)
     clients_list = args.clients
     logger.info("Loading Test Configuration")
     test_config = load_config()
-    test_config['_journal'] = OperationJournal()
-    test_config['_strict'] = args.strict
-    logger.info(f"Operation journal: {test_config['_journal'].path}")
+    test_config['name_cache_s'] = name_cache_s(args.mount_options)
     logger.info("Setting passwordless SSH connection")
     rsa_pub_key = ensure_ssh_key(SSH_PUB_KEY_PATH)
     priv_key_path = SSH_PUB_KEY_PATH.rsplit('.pub', 1)[0]
@@ -263,15 +361,9 @@ def main():
                              test_config['access']['server']['password'],
                              key_filename=priv_key_path)
 
-    if args.locking == 'application':
-        logger.info("Flushing locking DB")
-        locking_db = redis.StrictRedis(**redis_config)
-        locking_db.flushdb()
-    else:
-        logger.info(f"Locking mode is '{args.locking}', skipping Redis")
     logger.info("Starting SUB Logger process")
     sub_logger_process = Process(target=run_sub_logger, name="sub_logger",
-                                 args=(socket.gethostbyname(socket.gethostname()),))
+                                 args=(socket.gethostbyname(socket.gethostname()), stop_event))
     sub_logger_process.daemon = True
     sub_logger_process.start()
     _child_processes.append(sub_logger_process)
@@ -279,25 +371,41 @@ def main():
     time.sleep(10)
     deploy_clients(clients_list, test_config['access']['client'])
     logger.info(f"Done deploying clients: {clients_list}")
-    run_clients(args.cluster, clients_list, args.export, args.mtype, args.start_vip, args.end_vip, args.locking)
+    run_clients(args.cluster, clients_list, args.export, args.mtype, args.start_vip, args.end_vip, args.locking,
+                args.mount_options)
     clients_ready_event.set()
     logger.info("Dynamo started on all clients ....")
     logger.info("Starting controller")
     controller_process = Process(target=run_controller, name="controller",
-                                 args=(stop_event, dir_tree, test_config, clients_ready_event))
+                                 args=(stop_event, test_config, clients_ready_event),
+                                 kwargs={'file_names': file_names, 'seed': seed, 'strict': args.strict,
+                                         'verify': args.verify})
     controller_process.start()
     _child_processes.append(controller_process)
-    controller_process.join()
-    logger.info('All done')
+    controller_process.join(timeout=args.duration)
+    if controller_process.is_alive():
+        logger.info(f"Duration of {args.duration}s reached, stopping the run")
+        stop_event.set()
+        controller_process.join()
+    exit_code = controller_process.exitcode
+    if exit_code == EXIT_OK:
+        logger.info('All done: no critical errors')
+    elif exit_code == EXIT_CRITICAL_ERRORS:
+        logger.error('All done: critical errors detected, see controller log for details')
+    else:
+        logger.error(f'Controller exited abnormally (exit code {exit_code})')
+        exit_code = EXIT_CRASH
+    return exit_code
 
 
 # Start program
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except KeyboardInterrupt:
         print('CTRL + C was pressed. Waiting for Controller to stop...')
         stop_event.set()
+        sys.exit(130)
     except Exception as e:
         logger.exception(e)
-        sys.exit(1)
+        sys.exit(EXIT_CRASH)
