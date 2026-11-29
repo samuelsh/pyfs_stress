@@ -354,13 +354,6 @@ def main():
     logger.info("Loading Test Configuration")
     test_config = load_config()
     test_config['name_cache_s'] = name_cache_s(args.mount_options)
-    logger.info("Setting passwordless SSH connection")
-    rsa_pub_key = ensure_ssh_key(SSH_PUB_KEY_PATH)
-    priv_key_path = SSH_PUB_KEY_PATH.rsplit('.pub', 1)[0]
-    ssh_utils.set_key_policy(rsa_pub_key, args.cluster, test_config['access']['server']['user'],
-                             test_config['access']['server']['password'],
-                             key_filename=priv_key_path)
-
     logger.info("Starting SUB Logger process")
     sub_logger_process = Process(target=run_sub_logger, name="sub_logger",
                                  args=(socket.gethostbyname(socket.gethostname()), stop_event))

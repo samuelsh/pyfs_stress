@@ -758,3 +758,16 @@ paths of hard links had not run on the cluster.
       holds the second soak): 11,258 operations, 0 critical errors, 0
       suspected lost truncates; top-level directories start with the run
       id (`0ce444cb48d1fab8`).
+
+## Vendor-neutral release (Nov 29)
+
+- [x] History and tree free of lab host names, internal paths, a customer
+      name and dead vendor QA helpers (history rewritten, force-pushed).
+- [x] No SSH to the file server: the controller logged in to it at start
+      to install its key and never used the connection, so a NAS without
+      shell SSH could not be tested. `access.server` is no longer read.
+- [x] CI: Ubuntu 26.04 has no Python 3.9 for setup-python (pinned 24.04),
+      and dash's `kill` rejects `--`, which broke killing leftover clients
+      wherever `/bin/sh` is dash.
+- [x] README cut to purpose, features, use cases, setup and running; what
+      is checked moved to `docs/VERIFICATION.md`.

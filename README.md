@@ -2,248 +2,180 @@
 
 # pyfs_stress
 
-Multi-client filesystem load and stress testing tool built on ZeroMQ.
+Multi-client stress and data-integrity testing for NFS and SMB file servers.
 
-Useful for anyone developing a new filesystem or testing an existing one.
+A controller drives many client machines that mount the same export and hammer it with concurrent file and
+directory operations. The controller keeps the expected state of every file and directory, so it catches
+lost files, wrong names, wrong inodes or sizes, and corrupt or stale data, not just I/O errors. It works with
+any NFS or SMB server: it needs nothing on the server beyond the export.
 
-## Use Cases
+## Use cases
 
-1. **Load & Stress** -- Run dozens of clients, each with multiple I/O processes, against your file server simultaneously.
-2. **Race Conditions** -- Client X tries to access a file that client Y is removing while client Z is reading it.
-3. **Data Corruption Detection** -- The controller tracks the expected state of every file and directory, catching lost files or bad data.
+- **Load and stress**: dozens of clients, each running many worker processes, against one file server.
+- **Race conditions**: client X opens a file that client Y is renaming while client Z writes to it.
+- **Data corruption detection**: every read is checked against what was written, through any mount.
+- **Failover and upgrade testing**: run a workload, fail over or upgrade the server, then re-read every file
+  with `--verify`.
 
 ## Features
 
-- Multi-client load & stress (tested with 60+ clients)
-- Data integrity and corruption monitoring via in-memory state tracking and xxHash checksums. Every 4 KB
-  block written is stamped with the run, the write and its own file offset, so data written to the
-  wrong file or offset, stale data and torn blocks are detected, and a failed read reports what the
-  first bad block holds. Every read also scrubs 64 KB elsewhere in the file: only zeros and stamps of the
-  run at their own offset, from writes already issued, may be there
-- NFS (v3, v4, v4.1) and SMB (v1, v2, v3) mounts
-- Filesystem operations: `mkdir`, `list`, `delete`, `touch`, `stat`, `read`, `write`, `rename`, `move`, `truncate`,
-  `symlink`, `readlink`, `link`
-- Random and sequential reads/writes
-- NFS advisory file locking (native `fcntl`)
-- Client warnings and errors forwarded live to the controller over PUB/SUB; per-client DEBUG logs are
-  copied to `logs/clients/<client>/` at the end of the run
-- Configurable workloads and weighted operation profiles (JSON)
-- Operation journal (`logs/journal_<timestamp>.jsonl`): every request, result and re-queued job, with
-  millisecond timestamps. `--seed` fixes the controller's names and operation choices, but a run is
-  not replayable from it alone: the order results arrive in and the clients' own random choices
-  (offsets, chunk sizes) still differ between runs
-- Fail-fast mode via `--strict`
+- NFS (v3, v4, v4.1) and SMB (1, 2, 3) mounts; each client can mount the export through a range of server
+  addresses
+- Operations: `mkdir`, `rmdir`, `list`, `touch`, `stat`, `read`, `write`, `truncate`, `delete`, `rename`,
+  `rename` over an existing file, `rename_dir`, `symlink`, `readlink`, `link`
+- Self-describing data: every 4 KB block is stamped with its run, write and offset, so misplaced, stale and
+  torn blocks are detected and reported precisely
+- Checks of names, listings, inodes, sizes and link counts across mounts
+- Hot files with deliberately overlapping operations, to provoke races
+- Weighted workload profiles (JSON), random and sequential I/O, NFS advisory locking (`fcntl`)
+- Journal of every request and result, live client errors on the controller, `--seed` for reproducible
+  operation choices
+- Clear pass/fail: exit code `1` on any critical error, `--strict` to stop at the first one
 
-## Architecture
+What exactly is checked, and when a check is skipped, is described in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+## How it works
 
 ```
-┌──────────────────┐       ZMQ        ┌──────────────┐
-│  fileops_server   │◄────────────────►│   client N    │
-│  (controller)     │  PUSH/PULL +     │  (dynamo)     │
-│                   │  PUB/SUB logs    │               │
-│  - DirTree state  │                  │  - fs ops     │
-│  - job dispatch   │                  │  - locking    │
-│  - result verify  │                  │  - checksums  │
-└──────────────────┘                  └──────────────┘
+┌──────────────────┐       ZMQ        ┌──────────────┐        NFS/SMB       ┌─────────────┐
+│  fileops_server  │◄────────────────►│   client N   │◄────────────────────►│ file server │
+│  (controller)    │  jobs, results,  │  (workers)   │                      │             │
+│  expected state  │  logs            │  file ops    │                      │             │
+└──────────────────┘                  └──────────────┘                      └─────────────┘
 ```
 
-| Directory          | Purpose                                             |
-|--------------------|-----------------------------------------------------|
-| `server/`          | Controller, async job dispatch, response validation |
-| `client/`          | Client worker (dynamo), mounter, file operations    |
-| `tree/`            | In-memory DirTree for expected state (controller thread only) |
-| `config/`          | Ports and paths (all env-configurable)              |
-| `logger/`          | ZMQ PUB/SUB and console loggers                    |
-| `utils/`           | SSH, IP, shell, filesystem utilities                |
-| `io_tools/`        | Standalone I/O micro-benchmarks and stress scripts  |
-| `tools/`           | Standalone diagnostics (lost truncates, rename atomicity) |
-| `workloads/`       | JSON workload profiles                              |
-| `tests/`           | Pytest test suite                                   |
+The controller copies the client code to every client over SSH, starts the workers, and sends them jobs.
+Each client mounts the export, runs the operations and reports the results; the controller compares them with
+the expected state.
 
 ## Requirements
 
-- Python 3.9+
-- Passwordless SSH between controller and clients
+- Python 3.9+ on the controller and the clients
+- SSH from the controller to every client, as a user that can run `sudo mount`
+- The clients can reach the file server's NFS or SMB export
+- At least 2 machines (1 controller + 1 client); the controller can also be a client
 
-## Quick Start
+## Setup
+
+On the controller:
 
 ```bash
-# Clone and install dependencies
 git clone https://github.com/samuelsh/pyfs_stress.git
 cd pyfs_stress
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# Copy and edit the config template
 cp server/config.json.example server/config.json
-# Edit server/config.json with your credentials and workload
-# For SMB mounts only:
+# For SMB only:
 cp client/smb_params.json.example client/smb_params.json
-# Both files are gitignored -- never commit them
-
-# Run the controller
-./fileops_server.py my-file-server \
-    -c client1 client2 client3 \
-    -e /export \
-    -m nfs3 \
-    --start_vip 10.0.0.1 --end_vip 10.0.0.10
 ```
 
-Each run copies the client code to `DYNAMO_PATH` on every client and sets up a venv there; pip runs only
-when `requirements.txt` changed since the last install. Clients without internet access (isolated lab
-networks) install from a `wheels/` directory next to `fileops_server.py` when it exists, built once with
-the clients' Python version and platform:
+Edit `server/config.json`:
+
+```json
+{
+  "workload": "iops_rw",
+  "access": {"client": {"user": "admin", "password": "CHANGE_ME"}}
+}
+```
+
+- `workload`: a profile from `workloads/` (`iops_rw`, `metadata`, `workload1`, ...)
+- `access.client`: the SSH user on the clients. The password is used once to install the controller's SSH
+  key; with key access already set up it is not needed.
+
+Both config files are gitignored; never commit them.
+
+### Deploying the clients
+
+Nothing has to be installed on the clients by hand. Each run copies the client code to `DYNAMO_PATH`
+(`~/pyfs_stress_client`) on every client and creates a venv there; pip runs only when `requirements.txt`
+changed. Clients without internet access install from a `wheels/` directory next to `fileops_server.py`,
+built once for the clients' Python version and platform:
 
 ```bash
 pip download -r requirements.txt -d wheels --only-binary=:all: \
     --python-version 3.9 --platform manylinux2014_x86_64
 ```
 
-## Usage
+## Running
 
-```
-usage: fileops_server.py [-h] [-c CLIENTS [CLIENTS ...]] [-e EXPORT]
-                         [--start_vip START_VIP] [--end_vip END_VIP]
-                         [-m {nfs3,nfs4,nfs4.1,smb1,smb2,smb3}]
-                         [-l {native,off}]
-                         [--seed SEED] [--strict] [--duration SECONDS]
-                         [--lookupcache {none,pos,all}] [--mount_options OPTIONS]
-                         [--verify EXPECTED_STATE]
-                         cluster
-
-positional arguments:
-  cluster               File server name or IP
-
-optional arguments:
-  -h, --help            show this help message and exit
-  -c, --clients         Space separated list of clients
-  -e, --export          NFS export name (default: /)
-  --start_vip           Start VIP address range
-  --end_vip             End VIP address range
-  -m, --mtype           Mount type (default: nfs3)
-  -l, --locking         Locking type (default: native)
-  --seed                Random seed for the controller's choices (logged at startup)
-  --strict              Fail fast on first unexpected filesystem error
-  --duration            Stop the run after this many seconds
-  --lookupcache         NFS lookup cache mode (default: none)
-  --mount_options       Extra NFS mount options for clients
-  --verify              Re-read the files of an earlier run instead of running a workload
+```bash
+./fileops_server.py nfs-server.example.com \
+    -c client1 client2 client3 \
+    -e /export/test \
+    -m nfs3 \
+    --duration 3600 --seed 7
 ```
 
-With the NFS lookup cache enabled (`--lookupcache pos` or `all`, the kernel default), a mount can
-resolve a name to a renamed or deleted file, or miss a new one, for up to `acdirmax` seconds (60 by
-default; taken from `acdirmax=`/`actimeo=` in `--mount_options`). Names changed within that window
-are then not checked (existence, listings, inode, size), and a write or truncate sent on such a
-name leaves both it and the file its old inode was renamed to unverified. The default `none` checks
-everything and is stricter than the kernel default.
+To mount through several server addresses (e.g. one per node of a scale-out cluster), add
+`--start_vip 10.0.0.1 --end_vip 10.0.0.8`; each client mounts every address in the range.
 
-A rename over a file that is open on the renaming client is not atomic on Linux NFS clients: the client
-first renames the target to `.nfsXXXX`, so other mounts can briefly get `ENOENT` for the name, and a rename
-onto a target it is still silly-renaming fails with `ETXTBSY`. Such errors are not counted when a rename over
-the name was in flight, or when the target is a hot file. `tools/rename_atomicity.py MOUNT_A MOUNT_B
---hold` shows the window on any two mounts.
+| Option | Description |
+|--------|-------------|
+| first argument | File server name or IP |
+| `-c`, `--clients` | Client hosts |
+| `-e`, `--export` | Export path (default `/`) |
+| `-m`, `--mtype` | `nfs3` (default), `nfs4`, `nfs4.1`, `smb1`, `smb2`, `smb3` |
+| `--start_vip`, `--end_vip` | Range of server addresses to mount |
+| `--duration` | Stop after this many seconds (default: run until Ctrl+C) |
+| `--seed` | Seed for the controller's choices; logged at startup |
+| `--strict` | Stop at the first critical error |
+| `-l`, `--locking` | `native` (default, `fcntl`) or `off` |
+| `--lookupcache` | NFS lookup cache: `none` (default, strictest), `pos`, `all` |
+| `--mount_options` | Extra comma-separated mount options |
+| `--verify FILE` | Re-read the files listed in an earlier run's `expected_state_*.jsonl` |
 
-### Exit codes
+### After a failover or upgrade
 
-| Code | Meaning |
-|------|---------|
-| `0` | Run finished with no critical errors |
-| `1` | Critical errors detected (data corruption, unexpected `ENOENT`, unexpected error codes, hung jobs, a client deployed from another protocol version), or too few reads verified |
-| `2` | Controller crashed or exited abnormally |
+Every run ends by writing `logs/expected_state_<timestamp>.jsonl`. Re-read those files on the same export:
+
+```bash
+./fileops_server.py nfs-server.example.com -c client1 client2 client3 -e /export/test \
+    --verify logs/expected_state_<timestamp>.jsonl
+```
+
+### Results
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | No critical errors |
+| `1` | Critical errors (corruption, lost or unexpected files, unexpected errors, hung jobs) or too few reads verified |
+| `2` | Controller crashed |
 | `130` | Interrupted with Ctrl+C |
 
-A critical error is logged to `logs/controller_error.log`. Without `--strict` the run continues and
-exits with `1` at the end; with `--strict` it stops at the first critical error.
+Logs are written to `logs/`: `controller_error.log` (critical errors), `controller_debug.log`,
+`journal_<timestamp>.jsonl` (every request and result) and `clients/<client>/` (client logs, copied at the
+end). The last log line is a run summary with operation counts and what was verified.
 
-Directories are nested up to 3 levels below the export; about 10 of them take file operations at a time,
-and a directory is retired (left on disk, no longer used) after 10,000 touches. `rename_dir` and `rmdir`
-lock a directory, wait until nothing beneath it is in flight, then run: after a rename every file below it
-must be found at its new path with its data; `rmdir` must succeed on a directory nothing was created in and
-fail on one known to hold a file or subdirectory. `list` compares the file names in a directory
-(NFS `.nfs*` files aside) with the expected ones, skipping names that had an operation in flight while the
-listing could have run and names of hot files. Subdirectory names are compared unless a subdirectory was
-created, renamed or removed meanwhile. The inode seen by `stat`, `read`, `write` and `truncate`, and the size
-seen by the last three (they open the file, so NFS close-to-open gives fresh attributes), must match what
-earlier operations on any mount established.
-
-`symlink` creates a link with a new name to a tracked file (70%) or directory, relative or absolute (absolute
-links are written through the creating client's mount; every client mounts the same VIPs at the same paths).
-`readlink` must return the text as written, then stats through the link. When the target is tracked and nothing
-is in flight on it, the link must reach it: the directory, the file with its known inode, or nothing (`ENOENT`)
-once the file was deleted or renamed away. Relative links follow renames of directories they sit in. Listings
-expect created links, and a directory holding one is not empty for `rmdir`. Links are never removed.
-
-`link` adds a hard link, a new name for a tracked file, possibly in another directory. An operation on one name
-holds every name of the inode, and its result updates what all of them expect, so data written through one
-name is verified through the others. `read`, `write` and `truncate` also check the link count. Deletes,
-renames and rename-overs of either name keep the others. Disabled with `name_cache_s`.
-
-Files of retired directories never change again, so their expected data, inode and size are kept, and 10%
-of reads re-check one of them ("reads of old data" in the summary). At the end of a run, every file whose
-content is known is written to `logs/expected_state_<timestamp>.jsonl`. After a failover, upgrade or
-remount, run with `--verify` on that file (same export, no `--duration`): each file is read once through
-the clients, and missing files, bad data, a changed inode or size are critical errors.
-
-The controller sends at most one operation at a time per file (a rename over an existing file holds
-both), so it knows exactly what each read should return. Same-file races come from a few hot files per
-directory (4) that do take overlapping operations; `contended_op_ratio` of file picks go to them. On hot
-files, reads that overlapped a data mutation are not verified, and errors are critical only when no
-racing operation explains them.
-
-The run summary reports successful reads as verified (non-empty data compared), verified empty, and not
-verified. Once a run has at least 100 successful reads, fewer than `min_verified_read_ratio` verified
-non-empty reads count as a critical error: a run that checked almost nothing does not pass.
-
-A worker whose job has been outstanding longer than `job_deadline_s` (a hung operation, e.g. on a hard
-NFS mount, or a dead client) is reported once as a critical error and gets no new work until its overdue
-jobs finish. At shutdown, jobs still without a result are counted in the summary and the 10 oldest are
-logged with their age; most were sent in the last seconds, older ones point at hung operations.
+## Configuration
 
 Optional keys in `server/config.json`:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `contended_op_ratio` | `0.2` | Share of file picks that go to hot files. `0` disables same-file overlap |
-| `min_verified_read_ratio` | `0.1` | Minimum share of successful reads that verify non-empty data |
+| `contended_op_ratio` | `0.2` | Share of file picks that go to hot files; `0` disables same-file overlap |
+| `min_verified_read_ratio` | `0.1` | Minimum share of successful reads that must verify data |
 | `job_deadline_s` | `300` | Seconds before an outstanding job counts as hung |
 | `max_jobs_per_worker` | `4` | Jobs queued per client worker |
 
-## Configuration
-
-All infrastructure paths and ports are configurable via environment variables.
+Environment variables (see `config/__init__.py` for all of them):
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CTRL_MSG_PORT` | `5557` | ZMQ controller message port |
-| `CLIENT_MSG_PORT` | `5558` | ZMQ client message port |
-| `PUBSUB_LOGGER_PORT` | `5559` | ZMQ PUB/SUB logger port |
-| `MAX_FILES_PER_DIR` | `10000` | Max files per directory |
+| `DYNAMO_PATH` | `~/pyfs_stress_client` | Client install directory; keep it apart from the controller's checkout |
 | `MAX_WORKERS_PER_CLIENT` | `32` | Worker processes per client |
-| `DYNAMO_PATH` | `~/pyfs_stress_client` | Client deployment path; its logs are cleared and code synced on every run, so keep it apart from the controller's checkout |
-| `DYNAMO_BIN_PATH` | `$DYNAMO_PATH/client/dynamo_starter.py` | Client entry point |
-| `CLIENT_MOUNT_POINT` | `/mnt/test_workdir` | Client mount point |
-| `SSH_PATH` | `ssh` | SSH binary path |
+| `MAX_FILES_PER_DIR` | `10000` | Operations before a directory is retired |
+| `CTRL_MSG_PORT`, `CLIENT_MSG_PORT`, `PUBSUB_LOGGER_PORT` | `5557`, `5558`, `5559` | ZMQ ports |
 
-See `config/__init__.py` for the full list. `CTRL_MSG_PORT`, `PUBSUB_LOGGER_PORT` and
-`MAX_WORKERS_PER_CLIENT` are passed to the clients on their command line; set them on the controller only.
-
-## Running Tests
+## Tests
 
 ```bash
-source .venv/bin/activate
-pytest tests/ -v
+pytest tests/
 ```
 
-Tests run automatically on push/PR via GitHub Actions (Python 3.9 through 3.14).
-
-## System Requirements
-
-- **Controller**: 8 GB+ RAM recommended
-- **Clients**: 4 GB+ RAM each
-- File server must support NFS or SMB
-- At least 2 machines (1 controller + 1 client)
+CI runs them on Python 3.9 through 3.14.
 
 ## License
 
-This project is under active development. Feel free to test it, open issues, or submit pull requests.
+Under active development. Issues and pull requests are welcome.
