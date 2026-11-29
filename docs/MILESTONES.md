@@ -653,3 +653,7 @@ change.
       `shutil.move`), and the next write on its source saw the real size,
       8192, against an expected 0. A failed removal now leaves the size
       unknown; the next operation that opens the file learns it again.
+      lab (03:31, `logs/run35` holds the 03:25 run): 10,677 operations,
+      0 critical errors, symlinks read 199 times (file 24, directory 43,
+      dangling 12), 0 suspected lost truncates. No `ETXTBSY` occurred, so
+      the fix itself is covered only by its test.
