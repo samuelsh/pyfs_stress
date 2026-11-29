@@ -14,7 +14,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M3 Process/thread model, config propagation | Done |
 | M4 Application (Redis) locking | Dropped |
 | M5 State hygiene, cleanup, reproducibility | Done |
-| M6 Metadata direction | Open |
+| M6 Metadata direction | Done |
 | M7 Hard links and symlinks | Done |
 
 ---
@@ -189,12 +189,14 @@ exit codes in every run. Findings and fixes:
       groups of Python processes running `dynamo_starter`, which also covers
       pool workers that don't carry its name (`forkserver`); the start-up
       worker count uses the same match (it used to count unrelated processes).
-- [ ] **Throughput dropped ~4x on the lab cluster from 06:05 on** (Nov 28): same seed,
+- [x] **Throughput dropped ~4x on the lab cluster from 06:05 on** (Nov 28): same seed,
       ~12k operations in 180 s before, ~3k in two runs after; median write
       latency 0.05 s -> 0.32 s, single truncates/writes up to 137 s, and a
       killed worker stayed in `D` state for minutes. Latency is inside the
       client's own syscalls and started after a run whose mounts were left
       behind and then lazily force-unmounted; cluster-side, not a tool issue.
+      Closed Nov 29: back to 10-12k operations per 180 s (11,258 at 10:16)
+      and about 205-217k in the 1 h soaks.
 - Expected noise, not errors: `ESTALE`/`UNLOCK_FAILED` on operations racing
   a delete or rename-over, `touch` `EEXIST` after a write recreated the
   name, kernel `lockd: unexpected unlock status: 7`.
@@ -429,7 +431,7 @@ same and passed.
 The tool's niche is namespace consistency across clients and mounts, plus
 data that follows files through namespace changes; raw data integrity under
 load is left to fio/vdbench running alongside. From the follow-up
-architecture review (Nov 28), not started.
+architecture review (Nov 28); done Nov 29.
 
 - [x] vdbench does not cover this (user guide 5.04.07): with `shared=yes`
       each host uses only every n-th file, so hosts never touch the same
