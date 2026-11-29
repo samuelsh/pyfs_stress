@@ -8,7 +8,7 @@
         "list": 3,
         "delete": 10,
         "touch": 30,
-        "stat": 20,
+        "stat": 18,
         "read": 0,
         "rename": 10,
         "rename_exist": 10,
@@ -17,6 +17,7 @@
         "write": 0,
         "truncate": 5,
         "symlink": 2,
-        "readlink": 3
+        "readlink": 3,
+        "link": 2
   }
 }

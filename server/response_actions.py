@@ -23,6 +23,16 @@ def _lookup(dir_tree, target):
     return directory, directory.get_file_by_name(file_name)
 
 
+def _named_files(request):
+    """Paths of the files or directories a request names (a plain rename's 'rename_dest' is a bare name)."""
+    paths = [request['target']]
+    if 'rename_source' in request:
+        paths.append(request['rename_dest'])
+    if 'link_dest' in request:
+        paths.append(request['link_dest'])
+    return paths
+
+
 def involved(dir_tree, request):
     """Tracked files and directories a request holds busy: the files it operates on (a rename over an existing file
     involves both) and every directory on their paths, so a directory is only renamed with nothing in flight
@@ -31,13 +41,13 @@ def involved(dir_tree, request):
         directory = dir_tree.get_dir(posixpath.dirname(request['target']), retired=True)
         return directory.chain() if directory is not None else []
     held = []
-    targets = [request['target']] + ([request['rename_dest']] if 'rename_source' in request else [])
-    for target in targets + ([request['follow_target']] if 'follow_target' in request else []):
+    for target in _named_files(request) + ([request['follow_target']] if 'follow_target' in request else []):
         directory = dir_tree.get_dir(target)
         if directory is None:
             directory, f = _lookup(dir_tree, target)
             if f is not None:
                 held.append(f)
+                held.extend(f.siblings())  # one job at a time on a hard-linked inode, whichever name it uses
         if directory is not None:
             held.extend(directory.chain())
     return held
@@ -97,6 +107,10 @@ def response_action(logger, incoming_message, dir_tree, request):
         _, dest = _lookup(dir_tree, request['rename_dest'])
         if dest is not None:
             dest.end_replace()
+    for path in _named_files(request):
+        _, f = _lookup(dir_tree, path)
+        if f is not None and f.group is not None:
+            f.group.sync(f)
     return bool(critical)
 
 
@@ -104,9 +118,9 @@ SIZE_CHECKED = ('read', 'write', 'truncate')  # see the size at open, which NFS 
 
 
 def _check_observed(logger, incoming_message, dir_tree, request):
-    """The inode and size an operation on an exclusive file saw before acting must be what earlier operations on
-    any mount established; then they are adopted, so values left unknown are learned again. A bare stat may see
-    attributes cached for up to acregmax, so it only checks the inode."""
+    """The inode, size and link count an operation on an exclusive file saw before acting must be what earlier
+    operations on any mount established; then inode and size are adopted, so values left unknown are learned again.
+    A bare stat may see attributes cached for up to acregmax, so it only checks the inode."""
     seen = incoming_message['data']
     if 'ino' not in seen or not request.get('exclusive'):
         return False
@@ -114,6 +128,8 @@ def _check_observed(logger, incoming_message, dir_tree, request):
     checks = [('inode', seen['ino'], request['expect_ino'])]
     if action in SIZE_CHECKED:
         checks.append(('size', seen['seen_size'], request['expect_size']))
+        nlink = request.get('expect_nlink')
+        checks.append(('nlink' if nlink == 1 else 'shared nlink', seen['nlink'], nlink))
     critical = False
     for what, got, expected in checks:
         if expected is None:
@@ -284,6 +300,7 @@ def delete_success(logger, incoming_message, dir_tree, request):
     _, rfile = _lookup(dir_tree, request['target'])
     if rfile is not None:
         rfile.ondisk = False
+        rfile.leave_group()
         logger.debug(f"File {request['target']} is removed from disk")
     return False
 
@@ -295,6 +312,7 @@ def rename_success(logger, incoming_message, dir_tree, request):
         return False
     new_file = rename_dir.rename_file(rfile.name, incoming_message['data']['rename_dest'], request['src_state'])
     new_file.ondisk = True
+    rfile.hand_over_links(new_file)
     new_file.last_active = dir_tree.seq  # a list in flight may have run before the rename
     # Content is unchanged by rename, unless a write to the old name was in flight at dispatch or dispatched since
     new_file.verifiable = bool(request.get('verify_data')) and rfile.write_gen == request['wgen']
@@ -316,14 +334,22 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
         src_file.ondisk = False
         src_ok = bool(request.get('verify_data')) and src_file.write_gen == request['wgen']
     if dst_file is None:
+        if src_file is not None:
+            src_file.leave_group(still_linked=True)
         logger.debug(f"Destination {request['rename_dest']} is no longer tracked, skipping")
         return False
+    if src_file is not None:
+        src_file.hand_over_links(dst_file)
+    else:
+        dst_file.leave_group()
+        dst_file.untracked_link()
     if src_file is not None and src_file.writes_in_flight():
         dst_file.renamed_from = src_file
     if src_file is not None and dir_tree.name_cache_s:
         src_file.renamed_to = dst_file
     if not _same_incarnation(dst_file, request, prefix='dst_'):
         dst_file.end_write(False)
+        dst_file.ino, dst_file.size_known = None, False
         return False
     dst_file.set_data_state(request['src_state'])
     if src_file is None or src_file.contended:
@@ -383,6 +409,23 @@ def readlink_success(logger, incoming_message, dir_tree, request):
     return critical
 
 
+def link_success(logger, incoming_message, dir_tree, request):
+    """The new name shares the source's inode; response_action then copies the source's expected state to it."""
+    _, src = _lookup(dir_tree, request['target'])
+    _, new = _lookup(dir_tree, request['link_dest'])
+    if new is None:  # its directory retired meanwhile
+        if src is not None:
+            src.untracked_link()
+        return False
+    new.ondisk = True
+    if src is None:
+        new.untracked_link()
+        new.verifiable, new.size_known = False, False
+    else:
+        src.add_link(new)
+    return False
+
+
 def rmdir_success(logger, incoming_message, dir_tree, request):
     rdir = dir_tree.get_dir(request['target'])
     if rdir is not None:
@@ -409,6 +452,7 @@ SUCCESS_HANDLERS = {
     'truncate': truncate_success,
     'symlink': symlink_success,
     'readlink': readlink_success,
+    'link': link_success,
 }
 
 BENIGN_ERRORS = {
@@ -426,6 +470,7 @@ BENIGN_ERRORS = {
     'truncate':     {error_codes.NO_TARGET, errno.EEXIST},
     'symlink':      set(),
     'readlink':     set(),
+    'link':         set(),
 }
 
 # Expected only when a delete/rename of the file, or a rename over it, raced the operation (RFC 1813: NFS3ERR_STALE

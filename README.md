@@ -21,7 +21,7 @@ Useful for anyone developing a new filesystem or testing an existing one.
   first bad block holds
 - NFS (v3, v4, v4.1) and SMB (v1, v2, v3) mounts
 - Filesystem operations: `mkdir`, `list`, `delete`, `touch`, `stat`, `read`, `write`, `rename`, `move`, `truncate`,
-  `symlink`, `readlink`
+  `symlink`, `readlink`, `link`
 - Random and sequential reads/writes
 - NFS advisory file locking (native `fcntl`)
 - Client warnings and errors forwarded live to the controller over PUB/SUB; per-client DEBUG logs are
@@ -174,6 +174,11 @@ links are written through the creating client's mount; every client mounts the s
 is in flight on it, the link must reach it: the directory, the file with its known inode, or nothing (`ENOENT`)
 once the file was deleted or renamed away. Relative links follow renames of directories they sit in. Listings
 expect created links, and a directory holding one is not empty for `rmdir`. Links are never removed.
+
+`link` adds a hard link, a new name for a tracked file, possibly in another directory. An operation on one name
+holds every name of the inode, and its result updates what all of them expect, so data written through one
+name is verified through the others. `read`, `write` and `truncate` also check the link count. Deletes,
+renames and rename-overs of either name keep the others. Disabled with `name_cache_s`.
 
 Files of retired directories never change again, so their expected data, inode and size are kept, and 10%
 of reads re-check one of them ("reads of old data" in the summary). At the end of a run, every file whose

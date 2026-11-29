@@ -15,7 +15,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M4 Application (Redis) locking | Dropped |
 | M5 State hygiene, cleanup, reproducibility | Done |
 | M6 Metadata direction | Open |
-| M7 Hard links and symlinks | Symlinks done; hard links planned |
+| M7 Hard links and symlinks | Done |
 
 ---
 
@@ -616,16 +616,27 @@ architecture review (Nov 28), not started.
       1.3 s, inode checked 680 times and size 720, 0 critical errors. Not
       yet run across a real node failover.
 
-## M7 -- Hard links and symlinks (planned)
+## M7 -- Hard links and symlinks
 
 Moved out of M6. The model assumes one name per inode; both need it to
 change.
 
-- [ ] Hard links. A `link` action adds a second name for a tracked inode.
-      Data, inode and size are then shared state: a write through one name
-      must be expected through every other, and a delete only removes the
-      inode with its last name (link count reported by `stat` and
-      checked). Renames and rename-overs of either name keep the others.
+- [x] Hard links (Nov 29). `link` adds a new name, possibly in another
+      directory, for an idle exclusive file known to exist. The tracked
+      names of an inode form a group: a job on one holds them all, and after
+      its result the expected data, size and inode are copied to the others,
+      so a write through one name is verified through every other.
+      `read`, `write` and `truncate` check the link count (`st_nlink`) along
+      with inode and size; it is unknown once a name leaves tracking while
+      the inode keeps it (its directory retired). Delete, rename and
+      rename-over move names in and out of groups; a rename-over between two
+      names of one inode (a no-op in POSIX) or of a linked file onto a hot
+      one is not requested. Files with links are not archived for old-data
+      reads, and if a name retires while a job on the inode is in flight,
+      the other names' data and size become unknown (the e2e test hit this:
+      a write through a retired name never reached the others). Off with a
+      lookup cache (`name_cache_s`), where a stale name could link or write
+      another inode. `PROTOCOL_VERSION` 3.
 - [x] Symlinks (Nov 29). `symlink` creates a link with a new name to a
       tracked file (70%) or directory, relative or absolute (written through
       the creating worker's mount, which every client has). `readlink` must

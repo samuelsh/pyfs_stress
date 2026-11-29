@@ -6,7 +6,7 @@ CLIENT_PROXY_FRONTEND = int(os.environ.get("CLIENT_PROXY_FRONTEND", "6000"))
 PUBSUB_LOGGER_PORT = int(os.environ.get("PUBSUB_LOGGER_PORT", "5559"))
 MAX_FILES_PER_DIR = int(os.environ.get("MAX_FILES_PER_DIR", "10000"))
 # Bump on any change to the controller/client messages: the controller refuses workers built from another version
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 
 SET_SSH_PATH = os.environ.get("SET_SSH_PATH", "/opt/qa/qa-util-scripts/set-ssh-client")
 DYNAMO_PATH = os.environ.get("DYNAMO_PATH", "~/pyfs_stress_client")

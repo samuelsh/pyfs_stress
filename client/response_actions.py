@@ -135,6 +135,7 @@ def response_action(action, mount_point, incoming_data, **kwargs):
         "truncate": truncate,
         "symlink": symlink,
         "readlink": readlink,
+        "link": link,
     }[action](mount_point, incoming_data, **kwargs)
 
 
@@ -174,8 +175,8 @@ def touch(mount_point, incoming_data, **kwargs):
 
 
 def observed(st):
-    """Inode and size the client saw, logged by the controller to diagnose namespace/size anomalies."""
-    return {'ino': st.st_ino, 'seen_size': st.st_size}
+    """Inode, size and link count the client saw, checked by the controller."""
+    return {'ino': st.st_ino, 'seen_size': st.st_size, 'nlink': st.st_nlink}
 
 
 def stat(mount_point, incoming_data, **kwargs):
@@ -296,6 +297,11 @@ def readlink(mount_point, incoming_data, **kwargs):
     except OSError as e:
         outgoing_data['follow_errno'] = e.errno
     return outgoing_data
+
+
+def link(mount_point, incoming_data, **kwargs):
+    os.link(mount_point + incoming_data['target'], kwargs['dst_mount_point'] + incoming_data['link_dest'])
+    return {}
 
 
 def rmdir(mount_point, incoming_data, **kwargs):

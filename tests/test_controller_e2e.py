@@ -33,9 +33,9 @@ from tree.dirtree import DirTree, Directory, File  # noqa: E402
 
 WORKLOAD = {
     "io_types": {"sequential": 100},
-    "file_ops": {"mkdir": 5, "list": 5, "delete": 5, "touch": 15, "stat": 5, "read": 15, "rename": 5,
+    "file_ops": {"mkdir": 5, "list": 5, "delete": 5, "touch": 10, "stat": 5, "read": 15, "rename": 5,
                  "rename_exist": 5, "rename_dir": 5, "rmdir": 5, "write": 15, "truncate": 5, "symlink": 4,
-                 "readlink": 6},
+                 "readlink": 6, "link": 5},
 }
 
 
@@ -187,13 +187,17 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     assert controller.dir_tree.listed_names_checked > 0
     if not contended_op_ratio:  # contention leaves only a handful of exclusive files
         assert controller.dir_tree.observed_checks['inode'] > 0 and controller.dir_tree.observed_checks['size'] > 0
+        if not name_cache_s:
+            assert controller.dir_tree.observed_checks['shared nlink'] > 0
     assert controller.test_stats['success']['rmdir'] > 0 and controller.test_stats['failed']['rmdir'] > 0
     assert any(d.hot for d in controller.dir_tree.active) == bool(contended_op_ratio)
     pending = [job for work in controller.client_workers.values() for job in work.values()]
     directories = all_dirs(controller.dir_tree.root)
     held = sum(d.busy + sum(f.busy for f in d.files_dict.values()) for d in directories)
-    # the stop can catch one built but undispatched job
-    assert 0 <= held - sum(len(job.held) for job in pending) <= 2 + 2 * dirtree.MAX_DIR_DEPTH, "busy counts leaked"
+    # the stop can catch one built but undispatched job, which also holds the other names of a hard-linked file
+    links = max((len(f.group.members) for d in directories for f in d.files_dict.values() if f.group), default=1)
+    assert 0 <= held - sum(len(job.held) for job in pending) <= 2 * links + 2 * dirtree.MAX_DIR_DEPTH, \
+        f"busy counts leaked (largest link group {links})"
 
 
 def test_expected_state_of_a_run_verifies_cleanly_and_catches_corruption(run_dir, monkeypatch):

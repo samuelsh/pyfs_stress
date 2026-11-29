@@ -130,8 +130,12 @@ class DirTree(object):
         d.retired = True
         self.active.remove(d)
         for f in d._files:
-            if f.content_known and not self.unsure_name(f):
+            if f.content_known and not self.unsure_name(f) and f.group is None:  # a sibling may still change it
                 self._archive((d, f.name, f.expected_content()))
+            if f.busy:  # a job on the inode may report through this name only, so its siblings would miss it
+                for s in f.siblings():
+                    s.verifiable, s.size_known = False, False
+            f.leave_group(still_linked=bool(f.ondisk))
         d.files_dict.clear()
         d._files.clear()
         d.hot = []
@@ -279,6 +283,7 @@ class Directory(object):
         self.files_dict[name_hash(f.name)] = f
 
     def _drop(self, f):
+        f.leave_group(still_linked=f.ondisk is not False)
         del self.files_dict[name_hash(f.name)]
         if f in self.hot:
             self.hot.remove(f)
@@ -296,6 +301,12 @@ class Directory(object):
                 new_file.contended = True
                 self.hot.append(new_file)
         return new_file.name
+
+    def new_file(self, name):
+        """Track `name` for a new hard link to be created."""
+        f = File(name=name)
+        self._add(f)
+        return f
 
     def get_file_by_name(self, name):
         try:
@@ -365,6 +376,7 @@ class File(object):
         # opened the inode before the rename and may still land here, whatever happens to this name meanwhile
         self.renamed_from = None
         self.renamed_to = None  # with a lookup cache: the file this name's inode was last renamed to
+        self.group = None  # LinkGroup when the inode has more than one name
         # A delete/rename of it or a rename over it started or ended, or a write recreated it. A new name needs no
         # stamp: its file is held busy until created, so no mount looks it up before.
         self.name_changed_at = 0
@@ -438,6 +450,42 @@ class File(object):
         self.pending_handle_ops = max(0, self.pending_handle_ops - 1)
         self.name_changed_at = clock()
 
+    def siblings(self):
+        """The other tracked names of this file's inode."""
+        return [m for m in self.group.members if m is not self] if self.group else []
+
+    def expected_nlink(self):
+        if self.group is None:
+            return 1
+        return len(self.group.members) if self.group.nlink_known else None
+
+    def add_link(self, new):
+        """`new` is created as another name of this file's inode."""
+        if self.group is None:
+            self.group = LinkGroup([self])
+        self.group.members.append(new)
+        new.group = self.group
+
+    def untracked_link(self):
+        """The inode has (or may have) a name the tree does not track: its link count is unknown."""
+        if self.group is None:
+            self.group = LinkGroup([self])
+        self.group.nlink_known = False
+
+    def leave_group(self, still_linked=False):
+        """This name no longer links the inode; with `still_linked`, it does under a name the tree stops tracking."""
+        if self.group is not None:
+            self.group.members.remove(self)
+            self.group.nlink_known = self.group.nlink_known and not still_linked
+            self.group = None
+
+    def hand_over_links(self, new):
+        """This name's inode is now known by `new` (a rename) instead."""
+        new.leave_group()
+        if self.group is not None:
+            self.group.members[self.group.members.index(self)] = new
+            new.group, self.group = self.group, None
+
     @property
     def gone(self):
         """The name was deleted or renamed away and nothing has recreated it."""
@@ -480,6 +528,20 @@ class File(object):
         self.size = state['size']
         self.size_known = state['size_known']
         self.ino = state['ino']
+
+
+class LinkGroup(object):
+    """The tracked names of an inode with hard links. Members are exclusive (never hot) and a job on one holds them
+    all, so a result describes the inode for every name: its expected data is copied to the others (sync)."""
+    def __init__(self, members):
+        self.members = members
+        self.nlink_known = True  # every name of the inode is tracked
+
+    def sync(self, source):
+        for m in self.members:
+            if m is not source:
+                m.set_data_state(source.data_state())
+                m.verifiable = source.verifiable
 
 
 class Link(object):

@@ -36,6 +36,7 @@ def request_action(action, logger, dir_tree, **kwargs):
         "truncate": truncate_request,
         "symlink": symlink_request,
         "readlink": readlink_request,
+        "link": link_request,
     }[action](logger, dir_tree, **kwargs)
 
 
@@ -67,6 +68,7 @@ def _expect_file(data, f, removes=False, unsure=False):
     data['exclusive'] = bool(data['verify_exists']) and not f.contended and not f.writes_in_flight()
     data['expect_ino'] = f.ino if data['exclusive'] else None
     data['expect_size'] = f.size if data['exclusive'] and f.size_known else None
+    data['expect_nlink'] = f.expected_nlink() if data['exclusive'] else None
     if removes:
         f.begin_remove()
     data['ns_gen'] = f.ns_gen
@@ -251,6 +253,8 @@ def rename_exist_request(logger, dir_tree, **kwargs):
     dst_file = rdir_dst.get_random_file()
     if not src_file_to_rename or not dst_file:
         return None
+    if src_file_to_rename.group is not None and (dst_file.group is src_file_to_rename.group or dst_file.contended):
+        return None  # renaming a link over another of the same inode does nothing; a hot name can't join a group
     src_fname = src_file_to_rename.name
     dst_fname = dst_file.name
     target = f'{rdir_src.path}/{src_fname}'
@@ -329,6 +333,24 @@ def readlink_request(logger, dir_tree, **kwargs):
         data['follow'] = 'file' if f.ondisk else 'dangling'
         data['follow_ino'] = f.ino
         data['follow_target'] = to
+    return data
+
+
+def link_request(logger, dir_tree, **kwargs):
+    """A new hard link, possibly in another directory, to an idle exclusive file that exists."""
+    if dir_tree.name_cache_s:  # ponytail: a stale lookup may link or write another inode than the model's; off for now
+        return None
+    src_dir, dst_dir = dir_tree.get_random_dir(), dir_tree.get_random_dir()
+    if src_dir is None or dst_dir is None:
+        return None
+    f = src_dir.get_random_file()
+    if f is None or f.contended or f.ondisk is not True or not f.ns_quiet:
+        return None
+    data = {}
+    _expect_file(data, f)
+    new = dst_dir.new_file(shell_utils.StringUtils.get_random_string_nospec(64))
+    data['target'] = f'{src_dir.path}/{f.name}'
+    data['link_dest'] = f'{dst_dir.path}/{new.name}'
     return data
 
 

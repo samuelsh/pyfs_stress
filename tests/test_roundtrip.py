@@ -1164,6 +1164,147 @@ def test_a_directory_holding_a_symlink_is_not_empty(nested, monkeypatch):
     assert nested.complete(rmdir, nested.execute(rmdir)) is True, "rmdir removed a directory that held a symlink"
 
 
+# --- hard links ---------------------------------------------------------------------------------------------------
+
+def written(directory):
+    [f] = [f for f in directory._files if f.data_pattern_len]
+    return f
+
+
+def hard_link(harness, monkeypatch, src, dst_dir=None):
+    """A new name for src's inode in dst_dir (default: src's directory)."""
+    [src_dir] = [d for d in harness.dir_tree.active if src in d._files]
+    dirs = iter([src_dir, dst_dir or src_dir])
+    with monkeypatch.context() as m:
+        m.setattr(harness.dir_tree, 'get_random_dir', lambda: next(dirs))
+        m.setattr(src_dir, 'get_random_file', lambda: src)
+        work, msg, critical = harness.run('link')
+    assert msg['result'] == 'success' and not critical
+    new = work['data']['link_dest']
+    return harness.dir_tree.get_dir(posixpath.dirname(new)).get_file_by_name(posixpath.basename(new))
+
+
+def pick_in(harness, monkeypatch, f):
+    """Requests target f (in nested, whose two directories rule out pin)."""
+    [d] = [d for d in harness.dir_tree.active if f in d._files]
+    harness.pick['dir'] = d
+    monkeypatch.setattr(d, 'get_random_file', lambda: f)
+
+
+def test_a_write_through_one_hard_link_is_expected_through_the_other(plain, monkeypatch):
+    a = written(plain.only_dir())
+    b = hard_link(plain, monkeypatch, a)
+    pin(plain, monkeypatch, b.name)
+    assert plain.run('write')[2] is False
+    assert a.data_state() == b.data_state()
+    pin(plain, monkeypatch, a.name)
+    read = plain.dispatch('read')
+    assert read['data']['verify_data'] and read['data']['expect_nlink'] == 2
+    corrupt(plain, read)
+    assert plain.complete(read, plain.execute(read)) is True
+
+
+def test_a_hard_link_split_off_into_another_inode_is_detected(plain, monkeypatch):
+    a = written(plain.only_dir())
+    b = hard_link(plain, monkeypatch, a)
+    path = plain.path_of(f'{plain.only_dir().path}/{b.name}')
+    shutil.copy(path, path + '.new')
+    os.replace(path + '.new', path)
+    pin(plain, monkeypatch, a.name)
+    _, msg, critical = plain.run('read')
+    assert msg['data']['nlink'] == 1 and critical
+
+
+def test_a_link_made_behind_the_controllers_back_is_detected(plain, monkeypatch):
+    a = written(plain.only_dir())
+    pin(plain, monkeypatch, a.name)
+    assert plain.run('read')[2] is False
+    os.link(plain.path_of(f'{plain.only_dir().path}/{a.name}'), plain.path_of('/extra'))
+    assert plain.run('read')[2] is True
+
+
+def test_a_missing_link_source_is_detected(plain, monkeypatch):
+    pin(plain, monkeypatch, written(plain.only_dir()).name)
+    work = plain.dispatch('link')
+    os.remove(plain.path_of(work['data']['target']))
+    msg = plain.execute(work)
+    assert msg['error_code'] == errno.ENOENT and plain.complete(work, msg) is True
+
+
+def test_deleting_one_hard_link_keeps_the_data_of_the_other(plain, monkeypatch):
+    a = written(plain.only_dir())
+    b = hard_link(plain, monkeypatch, a)
+    pin(plain, monkeypatch, a.name)
+    assert plain.run('delete')[2] is False
+    pin(plain, monkeypatch, b.name)
+    read, _, critical = plain.run('read')
+    assert read['data']['verify_data'] and read['data']['expect_nlink'] == 1 and not critical
+
+
+def test_hard_links_survive_renames_and_rename_overs(plain, monkeypatch):
+    a = written(plain.only_dir())
+    other = next(f for f in plain.only_dir()._files if f is not a)
+    b = hard_link(plain, monkeypatch, a)
+    pin(plain, monkeypatch, b.name)
+    moved = plain.run('rename')[1]['data']['rename_dest']
+    work = dispatch_rename_over(plain, monkeypatch, a.name, other.name)
+    assert plain.complete(work, plain.execute(work)) is False
+    pin(plain, monkeypatch, moved)
+    assert plain.run('write')[2] is False
+    pin(plain, monkeypatch, other.name)
+    read, _, critical = plain.run('read')
+    assert read['data']['verify_data'] and read['data']['expect_nlink'] == 2 and not critical
+
+
+def test_a_job_on_a_hard_link_holds_the_other_names(plain, monkeypatch):
+    a = written(plain.only_dir())
+    b = hard_link(plain, monkeypatch, a)
+    pin(plain, monkeypatch, a.name)
+    _, held = dispatch_held(plain, 'write')
+    assert b in held and b.busy
+
+
+@pytest.mark.parametrize('dst', ['same inode', 'hot'])
+def test_a_rename_over_the_model_cannot_follow_is_not_requested(plain, monkeypatch, dst):
+    a = written(plain.only_dir())
+    b = hard_link(plain, monkeypatch, a)
+    if dst == 'hot':
+        b = next(f for f in plain.only_dir()._files if f is not a and f is not b)
+        b.contended = True
+    picks = iter([a, b])
+    monkeypatch.setattr(plain.only_dir(), 'get_random_file', lambda: next(picks))
+    assert request_action('rename_exist', logger, plain.dir_tree) is None
+
+
+def test_no_hard_links_while_names_may_be_cached(cached):
+    assert request_action('link', logger, cached.dir_tree) is None
+
+
+def test_a_hard_link_in_a_retired_directory_leaves_the_link_count_unknown(nested, monkeypatch):
+    a = written(nested.parent)
+    hard_link(nested, monkeypatch, a, nested.child)
+    nested.dir_tree.retire(nested.child)
+    assert nested.dir_tree.archive == [], "its data can still change through the other name"
+    pick_in(nested, monkeypatch, a)
+    read = nested.dispatch('read')
+    assert read['data']['verify_data'] and read['data']['expect_nlink'] is None
+    assert nested.complete(read, nested.execute(read)) is False
+
+
+def test_retiring_a_hard_link_with_a_job_in_flight_leaves_the_other_names_unverified(nested, monkeypatch):
+    """A write through a name whose directory retired is no longer applied to the other names."""
+    a = written(nested.parent)
+    b = hard_link(nested, monkeypatch, a, nested.child)
+    pick_in(nested, monkeypatch, b)
+    write, held = dispatch_held(nested, 'write')
+    nested.dir_tree.retire(nested.child)
+    assert complete_held(nested, write, held, nested.execute(write)) is False
+    pick_in(nested, monkeypatch, a)
+    read = nested.dispatch('read')
+    assert not read['data']['verify_data'] and read['data']['expect_size'] is None
+    assert nested.complete(read, nested.execute(read)) is False
+
+
 # --- controller ---------------------------------------------------------------------------------------------------
 
 def _bare_controller(dir_tree, strict):

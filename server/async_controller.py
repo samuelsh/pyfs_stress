@@ -343,7 +343,9 @@ class Controller(object):
             f"{self.critical_errors} critical errors; successful reads: {checks['verified']} verified, "
             f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified; "
             f"{self._dir_tree.listed_names_checked} listed names checked; inode checked "
-            f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}; "
+            f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}, "
+            f"link count {self._dir_tree.observed_checks['nlink']} (hard-linked "
+            f"{self._dir_tree.observed_checks['shared nlink']}); "
             f"{self._dir_tree.old_data_checked} reads of old data; symlinks read {links['text']} times, resolved "
             f"to a file {links['file']}, a directory {links['dir']}, nothing (dangling) {links['dangling']}; "
             f"{in_flight} jobs without a result")
