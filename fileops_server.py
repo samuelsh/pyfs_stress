@@ -78,7 +78,6 @@ def get_args():
     parser.add_argument('-e', '--export', type=str, default="/", help="NFS export name")
     parser.add_argument('--start_vip', type=str, help="Start VIP address range")
     parser.add_argument('--end_vip', type=str, help="End VIP address range")
-    parser.add_argument('--tenants', action="store_true", help="Enable MultiTenancy")
     parser.add_argument('-m', '--mtype', type=str, default='nfs3', choices=['nfs3', 'nfs4', 'nfs4.1', 'smb1', 'smb2',
                                                                             'smb3'], help='Mount type')
     parser.add_argument('-l', '--locking', type=str, help='Locking Type', choices=['native', 'off'],

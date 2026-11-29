@@ -104,7 +104,7 @@ effectively disabled.
       itself, exit code mapping.
 - [x] Smoke runs against a real cluster (see below).
 
-### Smoke runs on the lab cluster (bare-metal loopback, NFSv3, 4 VIP mounts, native locking)
+### Smoke runs on the lab cluster (single host, NFSv3, 4 mounts through 4 server addresses, native locking)
 
 180 s runs, ~12-17k operations each. Clean startup, shutdown, unmount and
 exit codes in every run. Findings and fixes:
@@ -435,7 +435,7 @@ same and passed.
       an unwritten state, so a bad region is critical whatever else ran on
       the file. 60,000 windows over simulated files with random overlapping
       writes and truncates: no false positives. `PROTOCOL_VERSION` 4.
-      lab (Nov 29 13:59, 180 s, seed 7, `logs/run40` holds the 10:16
+      Lab (Nov 29 13:59, 180 s, seed 7, `logs/run40` holds the 10:16
       run): 10,290 operations, 0 critical errors, 1,847 regions scrubbed,
       341 holding data, 458,417 stamps checked (about 14 MB). About 9%
       fewer operations than the run before (11,258), plausibly the extra
@@ -458,7 +458,7 @@ architecture review (Nov 28); done Nov 29.
       journal recovery to re-validate after a crash, which is the failover
       item below.
 - [x] `--lookupcache {none,pos,all}`, default `none`, documented as stricter
-      than what customers run. `--mount_options` now only adds extra
+      than the kernel default. `--mount_options` now only adds extra
       options.
 - [x] With `--lookupcache pos/all`, name checks were still exact, so cache
       windows would report false `ENOENT` and corruption. Now a name is
@@ -631,11 +631,20 @@ architecture review (Nov 28); done Nov 29.
       (archived plus active files with known content, minus those under a
       draining rename). `--verify FILE` reads each listed file once through
       the clients and exits; tested end to end with a corrupted file.
-      lab (15:40, `logs/run24`): 9,634 operations, 0 critical errors,
+      Lab (15:40, `logs/run24`): 9,634 operations, 0 critical errors,
       730 files in the expected state (no directory retires in 180 s, so 0
       old-data reads). `--verify` on it after the remount: 730 reads in
-      1.3 s, inode checked 680 times and size 720, 0 critical errors. Not
-      yet run across a real node failover.
+      1.3 s, inode checked 680 times and size 720, 0 critical errors.
+      Across a real failover (Nov 29, `logs/run42`): 600 s run, at 12:02:56
+      `kill -9` of the data-path server process on one of the two storage
+      nodes (not the cluster leader; it served one of the four mount
+      addresses). It was back within 44 s and the cluster reported healthy.
+      Results dipped for ~10 s, longest gap 4.8 s (same as elsewhere in the
+      run).
+      37,463 operations, 0 critical errors, 0 lost truncates, 2,931 files in
+      the expected state. `--verify` on it: 2,931 reads all verified, inode
+      checked 2,709 times and size 2,847, 2,931 regions scrubbed, 0 failed,
+      0 critical errors (`logs/` before `run43`).
 
 ## M7 -- Hard links and symlinks
 
@@ -689,7 +698,7 @@ change.
       `shutil.move`), and the next write on its source saw the real size,
       8192, against an expected 0. A failed removal now leaves the size
       unknown; the next operation that opens the file learns it again.
-      lab (03:31, `logs/run35` holds the 03:25 run): 10,677 operations,
+      Lab (03:31, `logs/run35` holds the 03:25 run): 10,677 operations,
       0 critical errors, symlinks read 199 times (file 24, directory 43,
       dangling 12), 0 suspected lost truncates. No `ETXTBSY` occurred, so
       the fix itself is covered only by its test.

@@ -57,7 +57,6 @@ class TestGetArgs:
             '-e', '/vol1',
             '--start_vip', '10.0.0.1',
             '--end_vip', '10.0.0.5',
-            '--tenants',
             '-m', 'nfs4',
             '-l', 'off',
             '--seed', '42',
@@ -69,7 +68,6 @@ class TestGetArgs:
         assert args.export == '/vol1'
         assert args.start_vip == '10.0.0.1'
         assert args.end_vip == '10.0.0.5'
-        assert args.tenants is True
         assert args.mtype == 'nfs4'
         assert args.locking == 'off'
         assert args.seed == 42
@@ -288,10 +286,10 @@ def _wait_for_count(expected, timeout=10):
 
 class TestClientProcessCommands:
     def test_kill_hits_starter_group_but_not_other_dynamo_paths(self):
-        starter = _sleeper('/pyfs_stress_client/client/dynamo_starter.py', spawn_child=True)
-        decoy = _sleeper('/pyfs_stress_client/.venv/bin/fileops_server.py')
+        starter = _sleeper('/opt/pyfs/client/dynamo_starter.py', spawn_child=True)
+        decoy = _sleeper('/opt/pyfs/.venv/bin/fileops_server.py')
         # stands in for the controller's ssh launcher, whose arguments contain the starter command line
-        launcher = subprocess.Popen(['sh', '-c', 'sleep 60; :', 'python3 /pyfs_stress_client/client/dynamo_starter.py'],
+        launcher = subprocess.Popen(['sh', '-c', 'sleep 60; :', 'python3 /opt/pyfs/client/dynamo_starter.py'],
                                     start_new_session=True)
         try:
             assert _wait_for_count('2') == '2'  # the starter and its worker, which does not carry the starter's name

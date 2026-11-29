@@ -105,7 +105,6 @@ pip download -r requirements.txt -d wheels --only-binary=:all: \
 ```
 usage: fileops_server.py [-h] [-c CLIENTS [CLIENTS ...]] [-e EXPORT]
                          [--start_vip START_VIP] [--end_vip END_VIP]
-                         [--tenants]
                          [-m {nfs3,nfs4,nfs4.1,smb1,smb2,smb3}]
                          [-l {native,off}]
                          [--seed SEED] [--strict] [--duration SECONDS]
@@ -122,7 +121,6 @@ optional arguments:
   -e, --export          NFS export name (default: /)
   --start_vip           Start VIP address range
   --end_vip             End VIP address range
-  --tenants             Enable multi-tenancy
   -m, --mtype           Mount type (default: nfs3)
   -l, --locking         Locking type (default: native)
   --seed                Random seed for the controller's choices (logged at startup)
@@ -138,7 +136,7 @@ resolve a name to a renamed or deleted file, or miss a new one, for up to `acdir
 default; taken from `acdirmax=`/`actimeo=` in `--mount_options`). Names changed within that window
 are then not checked (existence, listings, inode, size), and a write or truncate sent on such a
 name leaves both it and the file its old inode was renamed to unverified. The default `none` checks
-everything and is stricter than what customers usually run.
+everything and is stricter than the kernel default.
 
 A rename over a file that is open on the renaming client is not atomic on Linux NFS clients: the client
 first renames the target to `.nfsXXXX`, so other mounts can briefly get `ENOENT` for the name, and a rename
@@ -214,7 +212,6 @@ Optional keys in `server/config.json`:
 ## Configuration
 
 All infrastructure paths and ports are configurable via environment variables.
-Default values match the original QA lab setup; override them for your environment.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -223,8 +220,8 @@ Default values match the original QA lab setup; override them for your environme
 | `PUBSUB_LOGGER_PORT` | `5559` | ZMQ PUB/SUB logger port |
 | `MAX_FILES_PER_DIR` | `10000` | Max files per directory |
 | `MAX_WORKERS_PER_CLIENT` | `32` | Worker processes per client |
-| `DYNAMO_PATH` | `~/pyfs_stress_client` | Remote deployment path |
-| `DYNAMO_BIN_PATH` | `~/pyfs_stress_client/client/dynamo_starter.py` | Remote client binary |
+| `DYNAMO_PATH` | `~/pyfs_stress_client` | Client deployment path; its logs are cleared and code synced on every run, so keep it apart from the controller's checkout |
+| `DYNAMO_BIN_PATH` | `$DYNAMO_PATH/client/dynamo_starter.py` | Client entry point |
 | `CLIENT_MOUNT_POINT` | `/mnt/test_workdir` | Client mount point |
 | `SSH_PATH` | `ssh` | SSH binary path |
 
