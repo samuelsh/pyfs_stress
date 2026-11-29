@@ -726,4 +726,7 @@ paths of hard links had not run on the cluster.
       share. Names created in the root (top-level `mkdir`, `rename_dir` of
       a top-level directory) now start with this run's id, which is not
       derived from the seed; the stream is consumed as before, so job
-      choices still reproduce.
+      choices still reproduce. Lab (10:16, 180 s, seed 7, `logs/run39`
+      holds the second soak): 11,258 operations, 0 critical errors, 0
+      suspected lost truncates; top-level directories start with the run
+      id (`0ce444cb48d1fab8`).
