@@ -127,7 +127,7 @@ STARTER_MATCH = "tolower($2) ~ /python[0-9.]*$/ && /[d]ynamo_starter/"
 CLIENT_GROUPS = f"ps -wweo pgid=,args= | awk '{STARTER_MATCH} {{print $1}}' | sort -u"
 COUNT_CLIENT_PROCESSES_CMD = (f"ps -wweo pgid=,args= | awk '{{n[$1]++}} {STARTER_MATCH} {{s[$1]}} "
                               "END {t=0; for (g in s) t+=n[g]; print t}'")
-KILL_CLIENTS_CMD = f"for g in $({CLIENT_GROUPS}); do kill -9 -- -$g; done"
+KILL_CLIENTS_CMD = f"for g in $({CLIENT_GROUPS}); do kill -9 -$g; done"  # no `--`: dash's kill rejects it
 
 
 def wait_clients_to_start(clients, timeout=120):
