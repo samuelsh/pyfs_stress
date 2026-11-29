@@ -280,8 +280,10 @@ def rename_dir_request(logger, dir_tree, **kwargs):
     if not rdir:
         return None
     rdir.parent.child_ops += 1
-    return {'target': rdir.path, 'new_name': shell_utils.StringUtils.get_random_string_nospec(64),
-            'verify_exists': rdir.ondisk}
+    new_name = shell_utils.StringUtils.get_random_string_nospec(64)
+    if rdir.parent is dir_tree.root:
+        new_name = dir_tree.in_root(new_name)
+    return {'target': rdir.path, 'new_name': new_name, 'verify_exists': rdir.ondisk}
 
 
 def rmdir_request(logger, dir_tree, **kwargs):

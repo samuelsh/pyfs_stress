@@ -82,9 +82,17 @@ class DirTree(object):
             return None
         parent = random.choice([self.root] + [d for d in self.active if d.depth < MAX_DIR_DEPTH and not d.blocked])
         d = Directory(self.file_names, self.contended_op_ratio, parent=parent, name_cache_s=self.name_cache_s)
+        if parent is self.root:
+            d._name = self.in_root(d._name)
         parent.children[d.name] = d
         self._mkdir_in_flight = True
         return d
+
+    def in_root(self, name):
+        """Earlier runs leave their top-level directories on the export and --seed repeats the random names, so a
+        name created in the root carries this run's id (lab: a rename_dir got EEXIST on a name from a run the day
+        before)."""
+        return f'{self.run_id:016x}{name[16:]}'
 
     def mkdir_finished(self, path):
         """The mkdir of path has a result; a directory it failed to create is forgotten."""

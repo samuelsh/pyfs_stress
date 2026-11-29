@@ -464,7 +464,9 @@ architecture review (Nov 28), not started.
       times and size 2,549, 6,771 listed names checked, no false
       positives; about half the coverage of a `none` run. One critical
       error, below.
-- [ ] **`rename_dir` got `EEXIST` (lab, 18:47:40, `--lookupcache all`).**
+- [x] **`rename_dir` got `EEXIST` (lab, 18:47:40, `--lookupcache all`).**
+      Explained Nov 29 (see Soak runs): the new name had been created in
+      the root by the 16:12 run with the same `--seed`.
       A directory created through VIP .2 at 18:47:39.83 was renamed
       through VIP .3 0.6 s later to a new random name and failed with
       `File exists`; a later `rename_dir` of it succeeded. `rename(2)`
@@ -704,3 +706,24 @@ paths of hard links had not run on the cluster.
       the client did not report it (`linenum` was the dispatcher's call
       site). Failures now carry the `file:line` that raised. Watch for a
       recurrence.
+- [x] Second soak, lab 09:12-10:12, same settings with the two changes
+      above, `logs/run38` holds the first: 205,250 operations, 10
+      directories retired, 4,158 reads of old data, 23,481 verified reads,
+      link count checked 79,062 times (3,248 hard-linked), 402 links, no
+      torn blocks, 0 suspected lost truncates. 134 `ESTALE`s, all racing a
+      delete or rename and all on an open file, none from `open` itself:
+      read's `fstat` 4 and `read` 11, write's `fstat` 1 and unlock 54,
+      truncate's `ftruncate` 60 and `close` 4. The unexplained one did not
+      recur.
+      One critical error (next item).
+- [x] **`rename_dir` `EEXIST` was a name from an earlier run (09:18:26).**
+      A top-level directory was renamed to a name that a `rename_dir` in
+      the root had created in run28 (Nov 28 16:19, also `--seed 7`); it is
+      still on the export. The 18:47 failure (M6) had the same cause, with
+      a name from the 16:12 run. Names come from the seeded random stream,
+      so two runs draw the same name whenever they reach the same stream
+      position; that only matters in the root, the one directory runs
+      share. Names created in the root (top-level `mkdir`, `rename_dir` of
+      a top-level directory) now start with this run's id, which is not
+      derived from the seed; the stream is consumed as before, so job
+      choices still reproduce.

@@ -978,6 +978,19 @@ def test_data_follows_a_directory_rename(h):
     assert h.complete(read, h.execute(read)) is True
 
 
+def test_names_created_in_the_root_differ_between_runs_with_one_seed(tmp_path):
+    names = []
+    for run in ('a', 'b'):
+        random.seed(7)
+        os.mkdir(tmp_path / run)
+        harness = Harness(str(tmp_path / run))
+        created = harness.run('mkdir')[0]['data']['target']
+        renamed = harness.run('rename_dir')[0]['data']['new_name']
+        names.append((created, renamed))
+    (created_a, renamed_a), (created_b, renamed_b) = names
+    assert created_a != created_b and renamed_a != renamed_b and len(renamed_a) == 64
+
+
 def test_enoent_on_directory_rename_is_detected(h):
     work = h.dispatch('rename_dir')
     os.rename(h.path_of(work['data']['target']), h.path_of('/elsewhere'))
