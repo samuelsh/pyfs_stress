@@ -766,6 +766,9 @@ paths of hard links had not run on the cluster.
 - [x] No SSH to the file server: the controller logged in to it at start
       to install its key and never used the connection, so a NAS without
       shell SSH could not be tested. `access.server` is no longer read.
+      Lab (16:10, 180 s, seed 7, `logs/run43` holds the failover
+      `--verify`): 9,281 operations, 0 critical errors, 0 suspected lost
+      truncates, no connection to the server.
 - [x] CI: Ubuntu 26.04 has no Python 3.9 for setup-python (pinned 24.04),
       and dash's `kill` rejects `--`, which broke killing leftover clients
       wherever `/bin/sh` is dash.
