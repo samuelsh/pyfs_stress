@@ -8,7 +8,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 
 | Milestone | Status |
 |-----------|--------|
-| M0 Credential hygiene | Code done; owner actions open |
+| M0 Credential hygiene | Done |
 | M1 Data integrity verification | Done |
 | M2 Clean shutdown, strict pass/fail | Done; smoke-tested on the lab cluster |
 | M3 Process/thread model, config propagation | Done |
@@ -29,9 +29,15 @@ tracked, so `.gitignore` had no effect.
       (`git rm --cached`), keep local copies.
 - [x] Add `client/smb_params.json.example` and document both templates in the
       README.
-- [ ] **Owner action:** rotate every password that was committed.
-- [ ] **Owner decision:** purge the files from history (`git filter-repo`),
-      which requires a force push and re-clone by all users.
+- [x] Passwords not rotated: owner decision, they belong to the test
+      environment.
+- [x] Purged from history (Nov 29, `git filter-repo`): both files removed
+      from every commit, and their five password values replaced with
+      `***REMOVED***` in older versions of `setup.sh`, `setup_clients.sh`,
+      `client/generic_mounter.py`, `make_sparse.py`,
+      `io_tools/make_sparse.py` and `tree_runner.py`. `devel` and `master`
+      force-pushed to GitHub. GitHub's read-only `refs/pull/*` (PRs 1-15)
+      still reference the old commits until GitHub Support removes them.
 
 Exit criteria: `git ls-files` lists no credential files; templates exist.
 
