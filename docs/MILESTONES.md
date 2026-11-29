@@ -640,4 +640,16 @@ change.
       `ENOENT` from `symlink` or `readlink` on a tracked directory is
       critical. Not covered: removing or renaming links, reading data
       through them (the inode check covers that the link reaches the right
-      file), links to links. `PROTOCOL_VERSION` 2.
+      file), links to links. `PROTOCOL_VERSION` 2. Lab (Nov 29 03:25,
+      180 s, seed 7, `iops_rw` with symlink 1% and readlink 2%, `logs/run34`
+      holds the 02:55 run): 9,965 operations, symlinks read 188 times,
+      resolved to a file 24, a directory 40, dangling 4, no link errors;
+      one critical error, not from links (next item).
+- [x] A failed delete or rename left its source expecting an empty file.
+      Dispatching it resets the name's expected state to what a new file
+      under it would have (size 0, inode unknown), and a failure did not
+      undo that. In the 03:25 run a `rename_exist` got `ETXTBSY` (its
+      destination was hot, an expected error since `os.rename` replaced
+      `shutil.move`), and the next write on its source saw the real size,
+      8192, against an expected 0. A failed removal now leaves the size
+      unknown; the next operation that opens the file learns it again.

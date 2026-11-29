@@ -501,6 +501,10 @@ def handle_failure(logger, incoming_message, dir_tree, request):
     if request.get('old_data'):  # nothing else touches the file: any failure, ENOENT included, is unexpected
         return generic_error_handler(logger, incoming_message)
     _settle_failed_mutation(action, dir_tree, request)
+    if action in REMOVING_ACTIONS:  # dispatching it reset the name to empty, but the old file may still be there
+        _, f = _lookup(dir_tree, request['target'])
+        if f is not None:
+            f.size_known = False
     if action in ('touch', 'write'):
         _, f = _lookup(dir_tree, request['target'])
         if f is not None and not f.ondisk:

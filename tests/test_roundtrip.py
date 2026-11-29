@@ -2,6 +2,7 @@
 Round-trip tests: server request builders -> real client operations on a temp directory -> server response handlers.
 """
 import errno
+import itertools
 import logging
 import os
 import posixpath
@@ -503,6 +504,24 @@ def test_files_of_a_retired_directory_are_re_read(plain, monkeypatch):
     work = plain.dispatch('read')
     os.remove(plain.path_of(work['data']['target']))
     assert plain.complete(work, plain.execute(work)) is True, "a lost old file is critical"
+
+
+@pytest.mark.parametrize('action', ['delete', 'rename', 'rename_exist'])
+def test_a_failed_removal_leaves_the_size_of_the_name_unknown(plain, monkeypatch, action):
+    """Lab: a rename_exist got ETXTBSY (its destination was hot), and the next write on its source saw the
+    source's real size while the controller expected the empty file a removal leaves."""
+    d = plain.only_dir()
+    [written] = [f for f in d._files if f.data_pattern_len]
+    other = next(f for f in d._files if f is not written)
+    picks = itertools.chain([written, other] if action == 'rename_exist' else [], itertools.repeat(written))
+    monkeypatch.setattr(d, 'get_random_file', lambda: next(picks))
+    work = plain.dispatch(action)
+    failed = {'result': 'failed', 'action': action, 'target': work['data']['target'], 'error_code': errno.EEXIST,
+              'error_message': 'File exists', 'mount_point': plain.mount_point, 'data': {}}
+    assert plain.complete(work, failed) is False
+    write = plain.dispatch('write')
+    assert write['data']['exclusive'] and write['data']['expect_size'] is None
+    assert plain.complete(write, plain.execute(write)) is False
 
 
 def test_a_file_with_a_job_in_flight_is_not_archived(plain):
