@@ -1,4 +1,3 @@
-import itertools
 import os
 import posixpath
 import xxhash
@@ -56,10 +55,12 @@ class DirTree(object):
         self.old_data_checked = 0
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
         self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
-        self._write_ids = itertools.count(1)
+        self.last_write_id = 0
+        self.scrub_checks = Counter()  # regions scrubbed by reads: regions, with_data, stamps
 
     def next_write_id(self):
-        return next(self._write_ids)
+        self.last_write_id += 1
+        return self.last_write_id
 
     def hold(self, held):
         """A job involving `held` was dispatched."""

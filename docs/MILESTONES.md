@@ -420,9 +420,21 @@ same and passed.
 - [x] Lab run (Nov 28 09:08, same settings as 08:54): 13,875 operations,
       0 critical errors, 1,294 verified reads of stamped data across the 4
       VIP mounts, 0 hash mismatches, 0 suspected lost truncates.
-- [ ] Not done: checking regions other than the last write. Files are sparse
-      up to 1 TB, so a scrub would sample blocks and accept zeros or any stamp
-      of this run with the right offset.
+- [x] Scrub (Nov 29): regions other than the last write. Every read also
+      checks 64 KB elsewhere in the file (half the time within 4 MB before
+      the last write, where earlier sequential writes are; else anywhere):
+      each byte must be zero or part of an intact stamp of the file's run
+      naming its own 4 KB unit, from a write already issued. Writes start at
+      any byte, so overlapping writes and truncates cut stamps: up to a
+      stamp's length is accepted next to an intact stamp or the region's
+      ends, and a broken stamp counts as cut if another starts inside it or
+      none follows it (misplaced or foreign data repeats its stamp). Found:
+      data of another run, data at another offset, bytes no write produces,
+      write ids not issued yet. Not found: lost data (holes are legitimate),
+      a block from another file with the same offset. Data never returns to
+      an unwritten state, so a bad region is critical whatever else ran on
+      the file. 60,000 windows over simulated files with random overlapping
+      writes and truncates: no false positives. `PROTOCOL_VERSION` 4.
 
 ---
 

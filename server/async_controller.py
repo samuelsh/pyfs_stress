@@ -336,7 +336,7 @@ class Controller(object):
                 self.logger.info(f"Expected state of {len(entries)} files written to {path}; "
                                  f"re-check with --verify {path}")
         self._check_read_coverage()
-        checks, links = self._dir_tree.read_checks, self._dir_tree.link_checks
+        checks, links, scrub = self._dir_tree.read_checks, self._dir_tree.link_checks, self._dir_tree.scrub_checks
         self.logger.info(
             f"Run summary: {self.test_stats['total']} operations, "
             f"{self.test_stats['success']['total']} succeeded, {self.test_stats['failed']['total']} failed, "
@@ -346,8 +346,9 @@ class Controller(object):
             f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}, "
             f"link count {self._dir_tree.observed_checks['nlink']} (hard-linked "
             f"{self._dir_tree.observed_checks['shared nlink']}); "
-            f"{self._dir_tree.old_data_checked} reads of old data; symlinks read {links['text']} times, resolved "
-            f"to a file {links['file']}, a directory {links['dir']}, nothing (dangling) {links['dangling']}; "
+            f"{self._dir_tree.old_data_checked} reads of old data; {scrub['regions']} regions scrubbed "
+            f"({scrub['with_data']} holding data, {scrub['stamps']} stamps); symlinks read {links['text']} times, "
+            f"resolved to a file {links['file']}, a directory {links['dir']}, nothing (dangling) {links['dangling']}; "
             f"{in_flight} jobs without a result")
 
     def _check_read_coverage(self):

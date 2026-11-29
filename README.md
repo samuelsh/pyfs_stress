@@ -18,7 +18,8 @@ Useful for anyone developing a new filesystem or testing an existing one.
 - Data integrity and corruption monitoring via in-memory state tracking and xxHash checksums. Every 4 KB
   block written is stamped with the run, the write and its own file offset, so data written to the
   wrong file or offset, stale data and torn blocks are detected, and a failed read reports what the
-  first bad block holds
+  first bad block holds. Every read also scrubs 64 KB elsewhere in the file: only zeros and stamps of the
+  run at their own offset, from writes already issued, may be there
 - NFS (v3, v4, v4.1) and SMB (v1, v2, v3) mounts
 - Filesystem operations: `mkdir`, `list`, `delete`, `touch`, `stat`, `read`, `write`, `rename`, `move`, `truncate`,
   `symlink`, `readlink`, `link`

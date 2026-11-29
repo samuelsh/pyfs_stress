@@ -226,7 +226,30 @@ def stat_success(logger, incoming_message, dir_tree, request):
     return False
 
 
+def _check_scrub(logger, incoming_message, dir_tree, request):
+    """A region outside the read's range holds only zeros and intact or cut stamps of the file's run (checked by the
+    client), from writes already issued. Data never goes back to an unwritten state, so whatever else ran on the
+    file meanwhile, anything else is corruption."""
+    scrub = incoming_message['data'].get('scrub')
+    if scrub is None:
+        return False
+    dir_tree.scrub_checks.update(regions=1, with_data=bool(scrub['stamps']), stamps=scrub['stamps'])
+    bad = scrub.get('bad')
+    if bad is None and request['run_id'] == dir_tree.run_id and scrub['max_write'] > dir_tree.last_write_id:
+        bad = {'max_write': scrub['max_write'], 'last_issued': dir_tree.last_write_id}
+    if bad is None:
+        return False
+    logger.error(f"Scrub of {request['target']} at {scrub['at']} (mount {incoming_message.get('mount_point')}) "
+                 f"found {bad}")
+    return True
+
+
 def read_success(logger, incoming_message, dir_tree, request):
+    return (_check_scrub(logger, incoming_message, dir_tree, request)
+            | _check_read_data(logger, incoming_message, dir_tree, request))
+
+
+def _check_read_data(logger, incoming_message, dir_tree, request):
     if request.get('old_data'):
         dir_tree.old_data_checked += 1
     else:

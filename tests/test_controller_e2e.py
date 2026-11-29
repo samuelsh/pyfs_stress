@@ -181,6 +181,8 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     assert controller.dir_tree.name_cache_s == name_cache_s
     checks = controller.dir_tree.read_checks
     assert checks['verified'] > 0
+    assert controller.dir_tree.scrub_checks['regions'] == controller.test_stats['success']['read']
+    assert controller.dir_tree.scrub_checks['with_data'] > 0
     assert sum(checks.values()) == controller.test_stats['success']['read']
     assert not overlapped, "a job was dispatched on an exclusive file or under a directory being renamed"
     assert controller.test_stats['success']['rename_dir'] > 0

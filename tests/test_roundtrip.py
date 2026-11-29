@@ -110,6 +110,26 @@ def test_failure_message_uses_relative_target(h):
     assert msg['mount_point'] == h.mount_point
 
 
+def scrub_at_start(monkeypatch):
+    draws = itertools.cycle([0.9, 0.0])  # anywhere in the file, at offset 0
+    monkeypatch.setattr(client_actions.random, 'random', lambda: next(draws))
+
+
+@pytest.mark.parametrize('planted', ['garbage', 'unissued write'])
+def test_a_read_scrubs_data_outside_its_range(h, monkeypatch, planted):
+    h.run('write', io_type='random')
+    work = h.dispatch('read')
+    assert work['data']['offset'] >= client_actions.SCRUB_LEN, "the read's own check must not see the planted data"
+    with open(h.path_of(work['data']['target']), 'r+b') as f:
+        f.write(b'x' * 64 if planted == 'garbage'
+                else client_actions.stamped(h.dir_tree.run_id, h.dir_tree.last_write_id + 1, 0, client_actions.BLOCK))
+    scrub_at_start(monkeypatch)
+    msg = h.execute(work)
+    monkeypatch.undo()
+    assert msg['data']['scrub']['at'] == 0 and h.complete(work, msg) is True
+    assert h.dir_tree.scrub_checks['regions'] == 1
+
+
 def test_touch_creates_an_empty_file(tmp_path):
     """Lab soak (08:58): a write on a hot file ran between a touch's create and its one-byte write, which then
     overwrote the first byte of the write's data."""
@@ -176,9 +196,13 @@ def test_writes_are_stamped_with_their_write_id(h):
 def test_read_overlapping_later_write_is_not_verified(h):
     h.run('write')
     read_work = h.dispatch('read')
-    h.dispatch('write')  # dispatched after the read, never completed
-    corrupt(h, read_work)
-    assert h.complete(read_work, h.execute(read_work)) is False
+    later = h.dispatch('write')['data']  # dispatched after the read, landed before it, result still out
+    data = read_work['data']
+    with open(h.path_of(data['target']), 'r+b') as f:
+        f.seek(data['offset'])
+        f.write(client_actions.stamped(data['run_id'], later['write_id'], data['offset'], data['chunk_size']))
+    msg = h.execute(read_work)
+    assert msg['data']['hash'] != data['hash'] and h.complete(read_work, msg) is False
 
 
 def test_read_dispatched_during_inflight_write_is_not_verified(h):
