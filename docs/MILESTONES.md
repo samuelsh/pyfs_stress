@@ -723,7 +723,7 @@ paths of hard links had not run on the cluster.
       torn. The controller counts `touch` as a name creation, not a data
       mutation, so it still expected the write's data. `touch` now writes
       nothing.
-- [ ] **`ESTALE` on a read after a completed rename-over (08:08:34).** Hot
+- [x] **`ESTALE` on a read after a completed rename-over (08:08:34).** Hot
       file; a `rename_exist` onto it finished at 08:08:33.508, a read
       dispatched at 34.470 through mount .3 (which had truncated the old
       inode at 33.153) failed with `Stale file handle`; nothing else on the
@@ -732,8 +732,13 @@ paths of hard links had not run on the cluster.
       5.14.0-570). Path-based calls are retried once by the VFS after
       `ESTALE`, so which call failed decides whether this is the server;
       the client did not report it (`linenum` was the dispatcher's call
-      site). Failures now carry the `file:line` that raised. Watch for a
-      recurrence.
+      site). Failures now carry the `file:line` that raised. Closed after
+      two clean 1 h soaks (second soak below; third soak, Nov 29
+      20:17-21:17, `logs/run44` holds the 16:10 run): 198,314 operations,
+      0 critical errors, 0 suspected lost truncates, 3,833 reads of old
+      data; 124 `ESTALE`s, all racing a delete or rename on an open file
+      (`ftruncate` 54, unlock 51, `read` 10, read's `fstat` 4, `close` 3,
+      `lockf` 2), none from opening a path.
 - [x] Second soak, lab 09:12-10:12, same settings with the two changes
       above, `logs/run38` holds the first: 205,250 operations, 10
       directories retired, 4,158 reads of old data, 23,481 verified reads,
