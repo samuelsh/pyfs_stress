@@ -826,7 +826,14 @@ suspect.
         other name, and two writes through it were not expected there.
         `link` had the same gap. The link group is now kept until the
         job's result.
-  - [ ] Rerun with the fix, then `--verify` (not reached in the first run).
+  - [x] Second run (same setup) stopped after 33 min on another false
+        alarm: 665,314 operations, 1 critical error. A listing that took
+        2.9 s straddled a `rename_dir`; the scan reported the directory's
+        old name as a name, not a directory, and the leftover-names check
+        judged it although the subdirectory check was already skipped for
+        exactly this race. Untracked names are now judged under the same
+        condition.
+  - [ ] Rerun with both fixes, then `--verify` (not reached yet).
 - [ ] **M8.2 Several client hosts.** `-c` already takes a list, so start with
       a run, not code. New: lock contention and close-to-open between
       kernels, not just between mounts of one. Every host needs the M8.1
