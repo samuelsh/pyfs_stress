@@ -1434,6 +1434,31 @@ def test_retiring_a_hard_link_with_a_job_in_flight_leaves_the_other_names_unveri
     assert nested.complete(read, nested.execute(read)) is False
 
 
+@pytest.mark.parametrize('action', ['rename_exist', 'link'])
+def test_a_hard_link_retired_while_its_inode_gets_another_name_keeps_the_names_together(nested, monkeypatch, action):
+    """Seen in the lab: a linked file's directory retired while it was renamed over a file elsewhere. Writes through
+    that file were then not expected through the inode's other name, whose next read saw the wrong size."""
+    a = written(nested.parent)
+    b = hard_link(nested, monkeypatch, a, nested.child)
+    other = next(f for f in nested.parent._files if f is not a)
+    dirs = iter([nested.child, nested.parent])
+    with monkeypatch.context() as m:
+        m.setattr(nested.dir_tree, 'get_random_dir', lambda: next(dirs))
+        m.setattr(nested.child, 'get_random_file', lambda: b)
+        m.setattr(nested.parent, 'get_random_file', lambda: other)
+        work, held = dispatch_held(nested, action)
+    msg = nested.execute(work)
+    nested.dir_tree.retire(nested.child)
+    assert msg['result'] == 'success' and complete_held(nested, work, held, msg) is False
+    new = other if action == 'rename_exist' else nested.parent.get_file_by_name(
+        posixpath.basename(work['data']['link_dest']))
+    for f in (a, new, a, new, a):  # each read learns the size again, each write may change it
+        pick_in(nested, monkeypatch, f)
+        assert nested.run('read')[2] is False
+        assert nested.run('write')[2] is False
+        assert a.data_state() == new.data_state()
+
+
 # --- controller ---------------------------------------------------------------------------------------------------
 
 def _bare_controller(dir_tree, strict):

@@ -53,6 +53,7 @@ class DirTree(object):
         self.link_checks = Counter()  # readlink results: link text compared, and what the link resolved to
         self.archive = []  # (directory, name, expected content) of files in retired directories; they never change
         self.old_data_checked = 0
+        self.retired_links = {}  # path -> LinkGroup of a hard-linked file retired with a job in flight
         # Stamped into every written block. Not derived from --seed, so reruns with the same seed write different data
         self.run_id = int.from_bytes(os.urandom(8), 'big') >> 1
         self.last_write_id = 0
@@ -144,6 +145,8 @@ class DirTree(object):
             if f.busy:  # a job on the inode may report through this name only, so its siblings would miss it
                 for s in f.siblings():
                     s.verifiable, s.size_known = False, False
+                if f.group is not None:  # the job may give the inode another tracked name
+                    self.retired_links[f'{d.path}/{f.name}'] = f.group
             f.leave_group(still_linked=bool(f.ondisk))
         d.files_dict.clear()
         d._files.clear()
@@ -526,8 +529,12 @@ class File(object):
         self.group.members.append(new)
         new.group = self.group
 
-    def untracked_link(self):
-        """The inode has (or may have) a name the tree does not track: its link count is unknown."""
+    def untracked_link(self, group=None):
+        """The inode has (or may have) a name the tree does not track: its link count is unknown. `group` holds the
+        inode's other tracked names, if this one is new to it."""
+        if group is not None:
+            group.members.append(self)
+            self.group = group
         if self.group is None:
             self.group = LinkGroup([self])
         self.group.nlink_known = False

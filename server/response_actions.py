@@ -405,7 +405,7 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
         src_file.hand_over_links(dst_file)
     else:
         dst_file.leave_group()
-        dst_file.untracked_link()
+        dst_file.untracked_link(dir_tree.retired_links.pop(request['rename_source'], None))
     if src_file is not None and src_file.writes_in_flight():
         dst_file.renamed_from = src_file
     if src_file is not None and not _stale_handle_raced(dir_tree, request):
@@ -484,7 +484,7 @@ def link_success(logger, incoming_message, dir_tree, request):
         return False
     new.ondisk = True
     if src is None:
-        new.untracked_link()
+        new.untracked_link(dir_tree.retired_links.pop(request['target'], None))
         new.verifiable, new.size_known = False, False
     else:
         src.add_link(new)
