@@ -16,6 +16,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M5 State hygiene, cleanup, reproducibility | Done |
 | M6 Metadata direction | Done |
 | M7 Hard links and symlinks | Done |
+| M8 Full checks, several hosts, NFSv4.1 | Planned |
 
 ---
 
@@ -795,3 +796,57 @@ paths of hard links had not run on the cluster.
 - [x] Smoke-tested with `--lookupcache all` (25 s, 10,595 operations,
       0 critical errors, 156 symlinks read, cache-gated checks off as
       expected).
+- [x] Soak, 15 min, one client host, `--lookupcache all`, seed 7,
+      `MAX_FILES_PER_DIR=1000`: 338,241 operations, 0 critical errors,
+      7,752 reads of old data, 5,327 symlinks read; `--verify` read all
+      20,166 files with 0 critical errors. The lookup cache turns off hard
+      links and the renamed-away inode check, so both counts were 0: this
+      run says nothing about either (M8.1).
+
+---
+
+## M8 -- Full checks, several hosts, NFSv4.1 (planned)
+
+The lab runs recorded here used NFSv3, and the smoke runs a single client
+host. M8 widens that, one variable at a time, so a failure has one new
+suspect.
+
+- [ ] **M8.1 Soak with every check on.** `--lookupcache none`. The Linux NFS
+      client can use a stale name even then (uninitialised `d_time`), so the
+      client must boot with `init_on_alloc=1` or a fixed kernel; otherwise
+      its bug shows up as critical errors.
+      Exit: 1 h `--strict`, 0 critical errors, non-zero counts for
+      hard-linked files and renamed-away inodes, clean `--verify`.
+  - [x] First run (Dec 29, stock Rocky 9.6 VM, `init_on_alloc=1`, seed 7,
+        `MAX_FILES_PER_DIR=1000`) stopped after 33 min on a false size
+        mismatch (tool bug): 671,384 operations, link count checked 11,420
+        times on hard-linked files, renamed-away inodes 29,190 times. A
+        hard-linked file's directory retired while the file was renamed
+        over another one, so the destination was not joined to the inode's
+        other name, and two writes through it were not expected there.
+        `link` had the same gap. The link group is now kept until the
+        job's result.
+  - [ ] Rerun with the fix, then `--verify` (not reached in the first run).
+- [ ] **M8.2 Several client hosts.** `-c` already takes a list, so start with
+      a run, not code. New: lock contention and close-to-open between
+      kernels, not just between mounts of one. Every host needs the M8.1
+      client setup.
+      Exit: 1 h `--strict` on at least 2 hosts, 0 critical errors, results
+      from every host in the journal.
+- [ ] **M8.3 NFSv4.1.** `-m nfs4.1` exists but has no recorded lab run. Check
+      first: errors that differ from v3 (locks are part of the protocol, no
+      NLM), and delegations, which let a client skip the server for names
+      and attributes. Change the model only for what a run shows.
+      Exit: 1 h `--strict` on one host, then on several, 0 critical errors
+      or each one explained as a server or client bug.
+
+Later, not in M8:
+
+- SMB: needs code before a first run. The `cifs` mount runs without `sudo`
+  and ignores `--mount_options`, while the controller still takes
+  `lookupcache=none` as "no name caching". Rename-over, delete of open files
+  and links also behave differently from NFS.
+- Automated failover: the manual one passed (M6). Script it once M8.2 gives
+  a baseline to compare with.
+- `chmod`/`chown`, xattrs, data through symlinks: new checks, after the
+  existing ones have run on every setup above.
