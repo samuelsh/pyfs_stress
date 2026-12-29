@@ -605,6 +605,21 @@ def test_subdirectories_are_compared(nested):
     assert nested.run('list')[2] is True
 
 
+def test_a_subdirectory_renamed_while_a_listing_ran_is_not_an_unexpected_name(nested):
+    """Seen in the lab: the scan straddled a rename_dir, so the old directory name came back as a name, not a
+    directory. A listing dispatched before the rename is not judged on untracked names either."""
+    work = nested.dispatch('list')
+    msg = nested.execute(work)
+    msg['data']['names'].append(nested.child.name)
+    nested.parent.child_ops_done = work['data']['seq'] + 1  # a child op finished after the listing was dispatched
+    assert nested.complete(work, msg) is False
+    nested.parent.child_ops_done = 0
+    work = nested.dispatch('list')
+    msg = nested.execute(work)
+    msg['data']['names'].append('strayname')
+    assert nested.complete(work, msg) is True  # an untracked name is still unexpected when nothing raced the listing
+
+
 def test_expected_state_follows_directory_renames_and_skips_locked_directories(nested):
     nested.run('rename_dir')
     [entry] = nested.dir_tree.expected_state()

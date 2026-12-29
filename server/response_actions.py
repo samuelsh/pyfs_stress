@@ -232,8 +232,10 @@ def list_success(logger, incoming_message, dir_tree, request):
             missing.append(link.name)
         elif present and not link.ondisk:
             unexpected.append(link.name)
-    unexpected += sorted(listed - d.unsure_names - d.renaming_to)  # never tracked here, or pruned once removed
+    # Untracked names are judged only with the subdirectories below: a subdirectory renamed while the scan ran can
+    # be reported as a name (its stat then fails), and no longer exists under that name in the model
     if not d.child_ops and d.child_ops_done <= request['seq'] and d.child_changed_at <= cutoff:
+        unexpected += sorted(listed - d.unsure_names - d.renaming_to)  # never tracked here, or pruned once removed
         expected_dirs = {name for name, c in d.children.items() if c.ondisk}
         listed_dirs = set(incoming_message['data']['dirs'])
         dir_tree.listed_names_checked += len(expected_dirs | listed_dirs)
