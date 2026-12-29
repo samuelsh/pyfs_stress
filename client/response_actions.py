@@ -239,7 +239,8 @@ def read(mount_point, incoming_data, **kwargs):
     offset = incoming_data['offset']
     chunk_size = incoming_data['chunk_size']
     f_path = ''.join([mount_point, incoming_data['target']])
-    with open(f_path, 'rb') as f:
+    # The default buffer is st_blksize, up to 1 MB on NFS, and every read is rounded up to it
+    with open(f_path, 'rb', buffering=KB4) as f:
         outgoing_data = observed(os.fstat(f.fileno()))
         f.seek(offset)
         acquire_lock(flock, f.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB, chunk_size, offset)
@@ -277,8 +278,7 @@ def write(mount_point, incoming_data, **kwargs):
         acquire_lock(flock, f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, chunk_size, offset)
         f.seek(offset)
         f.write(pattern_to_write)
-        # f.flush()
-        # os.fsync(f.fileno())
+        f.flush()  # else data smaller than the buffer is only written at close, outside the lock
         release_lock(flock, f.fileno(), chunk_size, offset)
         #  Checking if original data pattern and pattern on disk are the same
         # f.seek(offset)
@@ -360,31 +360,13 @@ def rmdir(mount_point, incoming_data, **kwargs):
 
 def truncate(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
-    flock = kwargs['flock']
     padding = random.choice(PADDING)
     offset = random.choice(OFFSETS_LIST) + padding
-    fp = None
-    try:
-        fp = open(''.join([mount_point, incoming_data['target']]), 'r+b')
+    with open(''.join([mount_point, incoming_data['target']]), 'r+b') as fp:
         outgoing_data.update(observed(os.fstat(fp.fileno())))
-        # flock.lockf(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         fp.truncate(offset)
         fp.flush()
         os.fsync(fp.fileno())
-        # flock.lockf(fp.fileno(), fcntl.LOCK_UN)
-        fp.close()
-    except (IOError, OSError) as env_error:
-        if fp:
-            try:
-                fcntl.lockf(fp.fileno(), fcntl.LOCK_UN)
-            except OSError as os_err:
-                if os_err.errno == errno.ENOLCK:
-                    pass
-                else:
-                    fp.close()
-                    raise os_err
-            fp.close()
-        raise env_error
     outgoing_data['size'] = offset
     outgoing_data['uuid'] = incoming_data['uuid']
     outgoing_data['tid'] = incoming_data['tid']

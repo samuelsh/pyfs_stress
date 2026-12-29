@@ -276,6 +276,28 @@ class Directory(object):
         self.links[link.name] = link
         return link
 
+    def get_random_link(self):
+        """An idle on-disk symlink in this directory, or None; prunes removed links once safe for listings/cache."""
+        cutoff = clock() - self.name_cache_s if self.name_cache_s else float('inf')
+        if not self.listing:
+            for name in [n for n, l in self.links.items()
+                         if l.ondisk is False and not l.busy and l.name_changed_at <= cutoff]:
+                del self.links[name]
+        links = [l for l in self.links.values() if l.ondisk and not l.busy]
+        return random.choice(links) if links else None
+
+    def rename_link(self, link, new_name):
+        """Track `link` as moved to `new_name` in this directory."""
+        now = clock()
+        link.ondisk = False
+        link.name_changed_at = now
+        new_link = Link(new_name, link.to, link.absolute)
+        new_link.text = link.text
+        new_link.ondisk = True
+        new_link.name_changed_at = now
+        self.links[new_name] = new_link
+        return new_link
+
     def link_target(self, link):
         """The mount-relative path `link` resolves to now."""
         return link.to if link.absolute else posixpath.normpath(posixpath.join(self.path, link.to))
@@ -371,6 +393,9 @@ class File(object):
         self.size = 0
         self.size_known = True  # size is exact: no failed or overlapping data mutation since it was last set
         self.ino = None  # inode seen by an exclusive operation; kept across renames
+        self.inode = None  # Inode last seen under this name with no delete/rename racing; hot files have one too
+        self.leaving = None  # the Inode a dispatched delete/rename takes away
+        self.moved_away = []  # Inodes renamed away from this name: nothing sent on it later may reach them
         self.slot = None  # index in Directory._files
         self.busy = 0  # dispatched jobs involving this file that have no result yet
         self.last_active = 0  # DirTree.seq when a job involving this file was last dispatched or finished
@@ -439,6 +464,7 @@ class File(object):
         empty; until a clean write completes in the new incarnation, its data is not verified."""
         self.ns_gen += 1
         self.pending_removes += 1
+        self.leaving = self.inode or Inode(None)
         self.begin_replace()
         self.write_gen += 1  # in-flight reads may see the old or the new incarnation
         if self.pending_writes:
@@ -454,10 +480,35 @@ class File(object):
         self.handle_gen += 1
         self.pending_handle_ops += 1
         self.name_changed_at = clock()
+        if self.inode is not None:
+            self.inode.tracked = False  # it may be freed now, and its number reused
+            self.inode = None
 
     def end_replace(self):
         self.pending_handle_ops = max(0, self.pending_handle_ops - 1)
         self.name_changed_at = clock()
+
+    def saw_inode(self, ino):
+        """An operation nothing raced saw `ino`. Returns the operations that had reached it through a name it was
+        renamed away from, when that could not be told before."""
+        if self.inode is not None and self.inode.ino is None:
+            self.inode.ino = ino
+            suspects, self.inode.suspects = self.inode.suspects, []
+            return [what for seen, what in suspects if seen == ino]
+        if self.inode is None or self.inode.ino != ino:
+            if self.inode is not None:
+                self.inode.tracked = False
+            self.inode = Inode(ino)
+        return []
+
+    def move_inode(self, new):
+        """A rename to `new` that nothing raced has finished."""
+        self.leaving.tracked = True
+        new.inode = self.leaving
+        self.moved_away.append(self.leaving)
+
+    def moved_inos(self):
+        return [i.ino for i in self.moved_away if i.tracked]  # untracked ones may come back: a rename in flight
 
     def siblings(self):
         """The other tracked names of this file's inode."""
@@ -539,6 +590,14 @@ class File(object):
         self.ino = state['ino']
 
 
+class Inode(object):
+    """An inode number, `tracked` while a name known to hold it exists, so the number can't belong to a new file."""
+    def __init__(self, ino):
+        self.ino = ino  # None: renamed before any result told its number, learned under the new name
+        self.tracked = True
+        self.suspects = []  # while ino is None: (inode seen, description) of operations on names it moved from
+
+
 class LinkGroup(object):
     """The tracked names of an inode with hard links. Members are exclusive (never hot) and a job on one holds them
     all, so a result describes the inode for every name: its expected data is copied to the others (sync)."""
@@ -559,9 +618,10 @@ class Link(object):
         self.to = to  # relative: the link text; absolute: the target's mount-relative path (the client prefixes its mount)
         self.absolute = absolute
         self.text = None  # as written, reported by the client that created it
-        self.ondisk = False
-        self.created_seq = 0  # DirTree.seq when the creation result was processed
-        self.created_at = 0
+        self.ondisk = None  # None while creation is in flight/failed, True once created, False once removed
+        self.busy = 0
+        self.last_active = 0
+        self.name_changed_at = 0
 
 
 EMPTY_DATA_STATE = {'write_id': 0, 'chunk_size': 0, 'hash': EMPTY_HASH, 'offset': 0, 'size': 0,

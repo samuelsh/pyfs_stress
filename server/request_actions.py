@@ -18,6 +18,7 @@ __author__ = "samuels"
 OLD_DATA_READ_RATIO = 0.1  # share of reads that re-check files of retired directories
 LINK_TO_FILE_RATIO = 0.7  # share of symlinks that point to a file; the others point to a directory
 ABSOLUTE_LINK_RATIO = 0.5
+LINK_OP_RATIO = 0.2  # share of delete/rename picks that target a symlink when the directory has one
 
 
 def request_action(action, logger, dir_tree, **kwargs):
@@ -69,6 +70,8 @@ def _expect_file(data, f, removes=False, unsure=False):
     data['expect_ino'] = f.ino if data['exclusive'] else None
     data['expect_size'] = f.size if data['exclusive'] and f.size_known else None
     data['expect_nlink'] = f.expected_nlink() if data['exclusive'] else None
+    # Renamed away before this request was sent; also checked on hot files and on names expected to be gone
+    data['moved_inos'] = f.moved_inos()
     if removes:
         f.begin_remove()
     data['ns_gen'] = f.ns_gen
@@ -101,6 +104,11 @@ def delete_request(logger, dir_tree, **kwargs):
     rdir = dir_tree.get_random_dir()
     if not rdir:
         return None
+    if random.random() < LINK_OP_RATIO:
+        link = rdir.get_random_link()
+        if link is not None:
+            return {'target': f'{rdir.path}/{link.name}', 'uuid': '', 'tid': 0,
+                    'is_link': True, 'verify_exists': True}
     file_to_delete = rdir.get_random_file()
     if not file_to_delete:
         return None
@@ -218,6 +226,13 @@ def rename_request(logger, dir_tree, **kwargs):
     rdir = dir_tree.get_random_dir()
     if not rdir:
         return None
+    if random.random() < LINK_OP_RATIO:
+        link = rdir.get_random_link()
+        if link is not None:
+            dest = shell_utils.StringUtils.get_random_string_nospec(64)
+            rdir.renaming_to.add(dest)
+            return {'target': f'{rdir.path}/{link.name}', 'uuid': '', 'tid': 0,
+                    'rename_dest': dest, 'is_link': True, 'verify_exists': True}
     file_to_rename = rdir.get_random_file()
     if not file_to_rename:
         return None
@@ -267,6 +282,7 @@ def rename_exist_request(logger, dir_tree, **kwargs):
     _record_handles(data, dst_file, prefix='dst_', replaces=True)
     data['dst_exclusive'] = not dst_file.contended  # nothing else has it open
     data['dst_verifiable'] = dst_file.verifiable
+    dst_file.moved_away = []  # this may bring one of them back
     dst_file.begin_write()
     data['tid'] = src_file_to_rename.tid
     data['target'] = target
@@ -317,10 +333,9 @@ def readlink_request(logger, dir_tree, **kwargs):
     target with nothing in flight, the target is held ('follow_target') and must be what the link reaches: the
     directory, the file with its inode, or nothing (ENOENT) for a file that was removed or renamed away."""
     d = dir_tree.get_random_dir()
-    links = [link for link in d.links.values() if link.ondisk] if d else []
-    if not links:  # ponytail: O(links) per pick; index created links if directories hold many
+    link = d.get_random_link() if d else None
+    if link is None:
         return None
-    link = random.choice(links)
     data = {'target': f'{d.path}/{link.name}', 'text': link.text, 'verify_exists': True}
     to = dir_tree.get_dir(d.link_target(link))
     if to is not None:
@@ -347,6 +362,8 @@ def link_request(logger, dir_tree, **kwargs):
         return None
     f = src_dir.get_random_file()
     if f is None or f.contended or f.ondisk is not True or not f.ns_quiet:
+        return None
+    if f.writes_in_flight():  # sent on a name it was renamed from: the new name would not know they may still land
         return None
     data = {}
     _expect_file(data, f)

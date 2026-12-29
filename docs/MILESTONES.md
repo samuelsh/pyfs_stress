@@ -779,3 +779,19 @@ paths of hard links had not run on the cluster.
       wherever `/bin/sh` is dash.
 - [x] README cut to purpose, features, use cases, setup and running; what
       is checked moved to `docs/VERIFICATION.md`.
+
+## Post-M7 additions (Dec 2026)
+
+- [x] **Renamed-away inode detection.** An inode renamed away from a name
+      must not be reached through that name by an operation sent after the
+      rename finished (checked on hot files and gone names too; skipped when
+      an operation raced the rename, once the inode is deleted/replaced/renamed
+      back, and with `--lookupcache pos/all`). Catches clients reusing a stale
+      file handle after a rename.
+- [x] **Symlink `delete` and `rename`.** Tracked symlinks are now deleted
+      and renamed (held exclusive while in flight); `ENOENT` on `readlink`,
+      `delete`, or `rename` of a tracked symlink is critical, and listings
+      verify removed and renamed symlink names.
+- [x] Smoke-tested with `--lookupcache all` (25 s, 10,595 operations,
+      0 critical errors, 156 symlinks read, cache-gated checks off as
+      expected).

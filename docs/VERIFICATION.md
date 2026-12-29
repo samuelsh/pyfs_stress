@@ -35,6 +35,12 @@ The inode seen by `stat`, `read`, `write` and `truncate`, and the size seen by t
 file, so NFS close-to-open gives fresh attributes), must match what earlier operations on any mount
 established.
 
+An inode renamed away from a name must not be reached through that name by an operation sent after the rename
+finished ("renamed-away inodes" in the summary). This is checked on hot files too, and on names expected to be
+gone. It catches a client that reuses the old file handle: a write then goes to the renamed file. Skipped when
+another operation raced the rename, once the inode is deleted, replaced or renamed back, and with the lookup
+cache on.
+
 ## Links
 
 `symlink` creates a link with a new name to a tracked file (70%) or directory, relative or absolute (absolute
@@ -43,7 +49,9 @@ same paths). `readlink` must return the text as written, then stats through the 
 tracked and nothing is in flight on it, the link must reach it: the directory, the file with its known
 inode, or nothing (`ENOENT`) once the file was deleted or renamed away. Relative links follow renames of
 directories they sit in. Listings expect created links, and a directory holding one is not empty for
-`rmdir`. Links are never removed.
+`rmdir`. `delete` and `rename` also operate on symlinks: each symlink is held exclusive while an operation is
+in flight, so `ENOENT` on `readlink`, `delete`, or `rename` of a tracked symlink is critical, and listings
+verify both removed and renamed symlink names.
 
 `link` adds a hard link, a new name for a tracked file, possibly in another directory. An operation on one
 name holds every name of the inode, and its result updates what all of them expect, so data written through

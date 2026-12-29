@@ -195,7 +195,8 @@ def test_concurrent_run_has_no_false_positives_and_stops_cleanly(run_dir, monkey
     assert any(d.hot for d in controller.dir_tree.active) == bool(contended_op_ratio)
     pending = [job for work in controller.client_workers.values() for job in work.values()]
     directories = all_dirs(controller.dir_tree.root)
-    held = sum(d.busy + sum(f.busy for f in d.files_dict.values()) for d in directories)
+    held = sum(d.busy + sum(f.busy for f in d.files_dict.values()) + sum(l.busy for l in d.links.values())
+               for d in directories)
     # the stop can catch one built but undispatched job, which also holds the other names of a hard-linked file
     links = max((len(f.group.members) for d in directories for f in d.files_dict.values() if f.group), default=1)
     assert 0 <= held - sum(len(job.held) for job in pending) <= 2 * links + 2 * dirtree.MAX_DIR_DEPTH, \
@@ -264,7 +265,26 @@ def test_a_full_worker_gets_its_next_job_as_soon_as_a_result_arrives(run_dir):
     assert controller.test_stats['total'] > 50, "a fixed 100 ms wait between jobs allows about 10 per second"
 
 
+def test_job_building_does_not_spin_while_every_directory_is_blocked(monkeypatch):
+    controller = _controller_with_workers({})
+    controller._verify_entries, controller._work_to_requeue = None, []
+    controller._clock = time.monotonic
+    controller.file_operations, controller.io_types = [('stat', 100)], [('random', 100)]
+    controller._incoming_message_queue = queue.Queue()
+    controller._dir_tree = DirTree()
+    directory = controller._dir_tree.new_dir()
+    controller._dir_tree.activate(directory)
+    directory.locked = True
+    controller.stop_event = threading.Event()
+    picks = []
+    monkeypatch.setattr(async_controller, 'request_action', lambda *args, **kwargs: picks.append(1))
+    threading.Timer(0.3, controller.stop_event.set).start()
+    assert list(controller.get_next_job) == []
+    assert 0 < len(picks) <= 400, "picks must be at least a millisecond apart"
+
+
 def test_every_result_is_journaled(run_dir):
+
     journal = OperationJournal(str(run_dir / 'logs'))
     controller, stop_event, run_thread, clients_stop = start_controller(run_dir, n_clients=2, strict=False,
                                                                         _journal=journal)

@@ -48,6 +48,10 @@ def involved(dir_tree, request):
             if f is not None:
                 held.append(f)
                 held.extend(f.siblings())  # one job at a time on a hard-linked inode, whichever name it uses
+            elif directory is not None:
+                link = directory.links.get(posixpath.basename(target))
+                if link is not None:
+                    held.append(link)
         if directory is not None:
             held.extend(directory.chain())
     return held
@@ -122,15 +126,33 @@ def _check_observed(logger, incoming_message, dir_tree, request):
     operations on any mount established; then inode and size are adopted, so values left unknown are learned again.
     A bare stat may see attributes cached for up to acregmax, so it only checks the inode."""
     seen = incoming_message['data']
-    if 'ino' not in seen or not request.get('exclusive'):
+    if 'ino' not in seen:
         return False
     action = incoming_message['action']
+    _, f = _lookup(dir_tree, request['target'])
+    if f is not None and request.get('moved_inos') and not dir_tree.name_cache_s:  # a cached lookup may be old
+        dir_tree.observed_checks['renamed away'] += 1
+        what = (f"{action} of {request['target']} (mount {incoming_message.get('mount_point')}) reached inode "
+                f"{seen['ino']}, which was renamed away from that name before the {action} was sent")
+        if seen['ino'] in request['moved_inos'] and seen['ino'] in f.moved_inos():
+            logger.error(what)
+            return True
+        if not _handles_raced(dir_tree, request):
+            for inode in f.moved_away:
+                if inode.ino is None:
+                    inode.suspects.append((seen['ino'], what))
+    critical = False
+    if 'hgen' in request and not _handles_raced(dir_tree, request):
+        for what in f.saw_inode(seen['ino']):
+            logger.error(f"Earlier {what}")
+            critical = True
+    if not request.get('exclusive'):
+        return critical
     checks = [('inode', seen['ino'], request['expect_ino'])]
     if action in SIZE_CHECKED:
         checks.append(('size', seen['seen_size'], request['expect_size']))
         nlink = request.get('expect_nlink')
         checks.append(('nlink' if nlink == 1 else 'shared nlink', seen['nlink'], nlink))
-    critical = False
     for what, got, expected in checks:
         if expected is None:
             continue
@@ -139,7 +161,6 @@ def _check_observed(logger, incoming_message, dir_tree, request):
             logger.error(f"{action} of {request['target']} (mount {incoming_message.get('mount_point')}) saw {what} "
                          f"{got}, expected {expected}")
             critical = True
-    _, f = _lookup(dir_tree, request['target'])
     if f is not None and _same_incarnation(f, request):
         f.ino = seen['ino']
         if action in SIZE_CHECKED:
@@ -204,10 +225,13 @@ def list_success(logger, incoming_message, dir_tree, request):
     for link in d.links.values():
         present = link.name in listed
         listed.discard(link.name)  # a link whose creation failed or is in flight may be listed or not
-        if link.ondisk and link.created_seq <= request['seq'] and link.created_at <= cutoff:
-            dir_tree.listed_names_checked += 1
-            if not present:
-                missing.append(link.name)
+        if link.ondisk is None or link.busy or link.last_active > request['seq'] or link.name_changed_at > cutoff:
+            continue
+        dir_tree.listed_names_checked += 1
+        if link.ondisk and not present:
+            missing.append(link.name)
+        elif present and not link.ondisk:
+            unexpected.append(link.name)
     unexpected += sorted(listed - d.unsure_names - d.renaming_to)  # never tracked here, or pruned once removed
     if not d.child_ops and d.child_ops_done <= request['seq'] and d.child_changed_at <= cutoff:
         expected_dirs = {name for name, c in d.children.items() if c.ondisk}
@@ -319,6 +343,13 @@ def truncate_success(logger, incoming_message, dir_tree, request):
 
 
 def delete_success(logger, incoming_message, dir_tree, request):
+    if request.get('is_link'):
+        link = _lookup_link(dir_tree, request['target'])
+        if link is not None:
+            link.ondisk = False
+            link.name_changed_at = dirtree.clock()
+            logger.debug(f"Symlink {request['target']} is removed from disk")
+        return False
     _, rfile = _lookup(dir_tree, request['target'])
     if rfile is not None:
         rfile.ondisk = False
@@ -328,6 +359,14 @@ def delete_success(logger, incoming_message, dir_tree, request):
 
 
 def rename_success(logger, incoming_message, dir_tree, request):
+    if request.get('is_link'):
+        rename_dir = dir_tree.get_dir(posixpath.dirname(request['target']))
+        link = rename_dir.links.get(posixpath.basename(request['target'])) if rename_dir is not None else None
+        if link is not None:
+            new_link = rename_dir.rename_link(link, incoming_message['data']['rename_dest'])
+            new_link.last_active = dir_tree.seq
+            logger.debug(f"Symlink {request['target']} is renamed to {new_link.name}")
+        return False
     rename_dir, rfile = _lookup(dir_tree, request['target'])
     if rfile is None:
         logger.debug(f"File {request['target']} is no longer tracked, skipping rename result")
@@ -335,6 +374,8 @@ def rename_success(logger, incoming_message, dir_tree, request):
     new_file = rename_dir.rename_file(rfile.name, incoming_message['data']['rename_dest'], request['src_state'])
     new_file.ondisk = True
     rfile.hand_over_links(new_file)
+    if not _handles_raced(dir_tree, request):
+        rfile.move_inode(new_file)
     new_file.last_active = dir_tree.seq  # a list in flight may have run before the rename
     # Content is unchanged by rename, unless a write to the old name was in flight at dispatch or dispatched since
     new_file.verifiable = bool(request.get('verify_data')) and rfile.write_gen == request['wgen']
@@ -367,6 +408,8 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
         dst_file.untracked_link()
     if src_file is not None and src_file.writes_in_flight():
         dst_file.renamed_from = src_file
+    if src_file is not None and not _stale_handle_raced(dir_tree, request):
+        src_file.move_inode(dst_file)
     if src_file is not None and dir_tree.name_cache_s:
         src_file.renamed_to = dst_file
     if not _same_incarnation(dst_file, request, prefix='dst_'):
@@ -401,7 +444,7 @@ def symlink_success(logger, incoming_message, dir_tree, request):
     link = _lookup_link(dir_tree, request['target'])
     if link is not None:
         link.ondisk, link.text = True, incoming_message['data']['text']
-        link.created_seq, link.created_at = dir_tree.seq, dirtree.clock()
+        link.last_active, link.name_changed_at = dir_tree.seq, dirtree.clock()
     return False
 
 
@@ -527,9 +570,9 @@ def _check_enoent(logger, incoming_message, dir_tree, request):
         logger.debug(f"Result verify OK: directory of {request['target']} is no longer tracked")
         return False
     # Directories are only renamed or removed with nothing in flight beneath them, so ENOENT on a synced directory
-    # is always unexpected. touch and symlink create the name, so their ENOENT is about the directory too; links are
-    # never removed, so readlink's is about a created link.
-    if action in ('list', 'touch', 'symlink', 'readlink') + DIR_ACTIONS:
+    # is always unexpected. touch and symlink create the name, so their ENOENT is about the directory too; symlinks
+    # are held exclusive per link, so ENOENT on readlink or a link delete/rename is unexpected.
+    if action in ('list', 'touch', 'symlink', 'readlink') + DIR_ACTIONS or request.get('is_link'):
         if request.get('verify_exists'):
             logger.error(f"Result Verify FAILED: {action} got ENOENT on {request['target']}, "
                          f"but the directory is on disk")

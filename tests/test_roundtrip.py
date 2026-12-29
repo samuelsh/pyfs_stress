@@ -2,6 +2,7 @@
 Round-trip tests: server request builders -> real client operations on a temp directory -> server response handlers.
 """
 import errno
+import io
 import itertools
 import logging
 import os
@@ -452,6 +453,7 @@ def test_listing_racing_a_removal_is_not_judged(plain, remove, listed_first):
 def pin(harness, monkeypatch, name):
     d = harness.only_dir()
     monkeypatch.setattr(d, 'get_random_file', lambda: d.get_file_by_name(name))
+    monkeypatch.setattr(request_actions, 'LINK_OP_RATIO', 0)
 
 
 def test_replaced_inode_is_detected(plain, monkeypatch):
@@ -874,6 +876,22 @@ def test_enolck_on_unlock_is_reported_as_unlock_failure(h, monkeypatch):
         assert msg['result'] == 'failed' and msg['error_code'] == error_codes.UNLOCK_FAILED
 
 
+def test_written_data_reaches_the_file_before_the_unlock(h, monkeypatch):
+    """NFS mounts report st_blksize up to 1 MB, which Python uses as the buffer size."""
+    fdopen, at_unlock = os.fdopen, []
+
+    def lockf(fd, cmd, length, start, whence):
+        if cmd == client_actions.fcntl.LOCK_UN:
+            at_unlock.append(os.pread(fd, length, start))
+        return client_actions.fcntl.lockf(fd, cmd, length, start, whence)
+
+    monkeypatch.setattr(client_actions.os, 'fdopen', lambda fd, mode: fdopen(fd, mode, buffering=1024 * 1024))
+    monkeypatch.setattr(client_actions, 'CHUNK_SIZES', [4096])
+    monkeypatch.setattr(h.client.flock, 'lockf', lockf)
+    msg = h.execute(h.dispatch('write'))
+    assert [client_actions.xxhash.xxh64(data).intdigest() for data in at_unlock] == [msg['data']['hash']]
+
+
 def test_unlock_failure_on_read_racing_rename_over_is_benign(h, monkeypatch):
     """Seen in the lab: a rename onto the file being read made the server answer the read's unlock with
     NLM4_STALE_FH, which Linux reports as ENOLCK."""
@@ -1221,6 +1239,60 @@ def test_a_directory_holding_a_symlink_is_not_empty(nested, monkeypatch):
     assert nested.complete(rmdir, nested.execute(rmdir)) is True, "rmdir removed a directory that held a symlink"
 
 
+def test_deleting_a_symlink_updates_tracking_and_listings(plain, monkeypatch):
+    link = make_link(plain, monkeypatch)
+    path = link_path(plain, link)
+    monkeypatch.setattr(request_actions, 'LINK_OP_RATIO', 1)
+    work, msg, critical = plain.run('delete')
+    assert work['data']['is_link'] and msg['result'] == 'success' and not critical
+    assert not os.path.lexists(path) and link.ondisk is False
+    assert plain.run('list')[2] is False
+    os.symlink(link.text, path)  # reappeared behind the controller's back
+    assert plain.run('list')[2] is True
+
+
+def test_renaming_a_symlink_preserves_target_and_updates_listings(plain, monkeypatch):
+    link = make_link(plain, monkeypatch)
+    old_path = link_path(plain, link)
+    monkeypatch.setattr(request_actions, 'LINK_OP_RATIO', 1)
+    work, msg, critical = plain.run('rename')
+    assert work['data']['is_link'] and msg['result'] == 'success' and not critical
+    assert not os.path.lexists(old_path) and link.ondisk is False
+    read_work, read_msg, read_crit = plain.run('readlink')
+    assert read_msg['result'] == 'success' and not read_crit and read_work['data']['follow'] == 'file'
+    assert posixpath.basename(read_work['data']['target']) == work['data']['rename_dest']
+    assert plain.run('list')[2] is False
+
+
+@pytest.mark.parametrize('op', ['delete', 'rename'])
+def test_enoent_on_symlink_delete_or_rename_is_critical(plain, monkeypatch, op):
+    link = make_link(plain, monkeypatch)
+    os.remove(link_path(plain, link))
+    monkeypatch.setattr(request_actions, 'LINK_OP_RATIO', 1)
+    _, msg, critical = plain.run(op)
+    assert msg['error_code'] == errno.ENOENT and critical
+
+
+def test_a_symlink_is_held_busy_while_an_op_is_in_flight(plain, monkeypatch):
+    link = make_link(plain, monkeypatch)
+    monkeypatch.setattr(request_actions, 'LINK_OP_RATIO', 1)
+    work, held = dispatch_held(plain, 'delete')
+    assert link in held and link.busy == 1
+    assert plain.only_dir().get_random_link() is None
+    assert complete_held(plain, work, held, plain.execute(work)) is False
+    assert link.busy == 0
+
+
+def test_a_symlink_removed_while_a_listing_ran_is_not_judged(plain, monkeypatch):
+    make_link(plain, monkeypatch)
+    listing, list_held = dispatch_held(plain, 'list')
+    list_msg = plain.execute(listing)
+    monkeypatch.setattr(request_actions, 'LINK_OP_RATIO', 1)
+    work, held = dispatch_held(plain, 'delete')
+    assert complete_held(plain, work, held, plain.execute(work)) is False
+    assert complete_held(plain, listing, list_held, list_msg) is False
+
+
 # --- hard links ---------------------------------------------------------------------------------------------------
 
 def written(directory):
@@ -1397,3 +1469,95 @@ def test_handler_exception_is_isolated(h):
     controller._process_results('w1', Job(work), msg)
     assert controller.critical_errors == 1
     assert not controller.stop_event.is_set()
+
+
+# --- inodes renamed away ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('hot', [True, False])
+@pytest.mark.parametrize('action', ['stat', 'write'])
+def test_an_operation_reaching_a_renamed_away_inode_is_detected(h, monkeypatch, action, hot):
+    """Lab (run 5): a client reused the handle of a name renamed 6 s earlier, so the write went to the renamed file."""
+    [f] = h.only_dir().files_dict.values()
+    f.contended = hot
+    pin(h, monkeypatch, f.name)
+    h.run('stat')
+    renamed, _, critical = h.run('rename')
+    assert not critical
+    old, new = h.path_of(renamed['data']['target']), h.path_of(posixpath.join(
+        posixpath.dirname(renamed['data']['target']), renamed['data']['rename_dest']))
+    work = h.dispatch(action)
+    os.link(new, old)  # the name resolves to the old inode, as through a stale handle
+    message = h.execute(work)
+    assert message['result'] == 'success' and h.complete(work, message) is True
+
+
+def test_a_renamed_away_inode_learned_later_is_detected(h, monkeypatch):
+    """Lab (run 17): the rename was sent before any result had told the inode, and the bad read came before the first
+    operation on the new name."""
+    pin(h, monkeypatch, file_names(h)[0])
+    renamed = h.run('rename')[0]['data']
+    directory = posixpath.dirname(renamed['target'])
+    old, new = h.path_of(renamed['target']), h.path_of(posixpath.join(directory, renamed['rename_dest']))
+    os.link(new, old)
+    assert h.run('stat')[2] is False  # not known to be wrong yet
+    os.unlink(old)
+    pin(h, monkeypatch, renamed['rename_dest'])
+    assert h.run('stat')[2] is True
+    assert h.run('stat')[2] is False, 'reported once'
+
+
+def test_a_renamed_away_inode_is_remembered_across_its_next_rename(h, monkeypatch):
+    """Lab (10:49:17): an operation on the old name while the inode was being renamed again made the check forget it."""
+    [f] = h.only_dir().files_dict.values()
+    pin(h, monkeypatch, f.name)
+    ino = h.run('stat')[1]['data']['ino']
+    moved = h.run('rename')[0]['data']
+    pin(h, monkeypatch, moved['rename_dest'])
+    second = h.dispatch('rename')
+    assert f.moved_inos() == [], 'not checked while the next rename is in flight'
+    assert not h.complete(second, h.execute(second))
+    assert f.moved_inos() == [ino]
+
+
+def test_an_inode_renamed_back_or_freed_is_not_reported(h, monkeypatch):
+    h.run('touch')
+    a, b = file_names(h)
+    pin(h, monkeypatch, a)
+    for src, dst in ((a, b), (b, a)):  # a's inode moves over b and back
+        work = dispatch_rename_over(h, monkeypatch, src, dst)
+        assert not h.complete(work, h.execute(work))
+    assert h.run('stat')[2] is False
+    assert h.only_dir().get_file_by_name(a).inode.ino is not None
+    moved = h.run('rename')[0]['data']
+    ino = moved['moved_inos'] or h.only_dir().get_file_by_name(a).moved_inos()
+    assert ino, 'the rename must be recorded'
+    pin(h, monkeypatch, moved['rename_dest'])
+    h.run('delete')
+    assert h.only_dir().get_file_by_name(a).moved_inos() == []  # the number may now belong to a new file
+
+
+def test_truncate_reports_the_error_of_a_failed_close(h, monkeypatch):
+    """Lab (10:04:09): the close failed, and the cleanup then reported 'I/O operation on closed file' instead."""
+    class FailingClose(io.FileIO):
+        def close(self):
+            if not self.closed:
+                super().close()
+                raise OSError(errno.ESTALE, os.strerror(errno.ESTALE))
+    work = h.dispatch('truncate')
+    monkeypatch.setattr(client_actions, 'open', lambda path, mode: FailingClose(path, 'r+'), raising=False)
+    message = h.execute(work)
+    assert message['result'] == 'failed' and message['error_code'] == errno.ESTALE
+
+
+def test_no_link_to_a_file_while_a_mutation_on_its_old_name_may_land(plain, monkeypatch):
+    """Lab (10:17:51): the size seen through a new link was trusted while writes sent before the rename were pending."""
+    name = file_names(plain)[0]
+    plain.only_dir().get_file_by_name(name).contended = True
+    pin(plain, monkeypatch, name)
+    late = plain.dispatch('truncate')
+    message = plain.execute(late)
+    renamed = plain.run('rename')[0]['data']['rename_dest']
+    pin(plain, monkeypatch, renamed)
+    assert request_action('link', logger, plain.dir_tree) is None
+    plain.complete(late, message)
+    assert request_action('link', logger, plain.dir_tree) is not None

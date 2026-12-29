@@ -19,7 +19,7 @@ from server.request_actions import old_data_read, request_action
 from server.response_actions import involved, response_action
 
 MAX_DIR_SIZE = 128 * 1024
-POLL_TIMEOUT_MS = 10
+POLL_TIMEOUT_MS = 1  # a job queued while the socket thread polls waits up to this long to be sent
 IO_BATCH = 1000
 THREAD_JOIN_TIMEOUT = 5
 MAX_JOBS_PER_WORKER = 4
@@ -33,6 +33,8 @@ JOB_DEADLINE_S = 300
 DEADLINE_CHECK_INTERVAL_S = 1
 IN_FLIGHT_REPORTED = 10  # jobs without a result listed at shutdown; the summary has the full count
 DISPATCH_WAIT_S = 0.1  # longest wait for a result while every worker is full; stop and deadlines are checked between
+# Wait between picks while no directory takes operations. Short: only a later mkdir, rename_dir or rmdir pick helps
+BLOCKED_WAIT_S = 0.001
 
 
 __author__ = 'samuels'
@@ -159,7 +161,9 @@ class Controller(object):
             request_data = request_action(action, self.logger, self._dir_tree, io_type=io_type)
             if not request_data:
                 # e.g. at start only mkdir can build a job and one is in flight: its result must get processed
-                self._process_incoming_messages()
+                blocked = all(d.blocked for d in self._dir_tree.active)
+                self._process_incoming_messages(wait=BLOCKED_WAIT_S if blocked else 0)
+                self._check_deadlines()
                 continue
             job = Job({'action': action, 'data': request_data}, involved(self._dir_tree, request_data))
             self._dir_tree.hold(job.held)
@@ -345,7 +349,8 @@ class Controller(object):
             f"{self._dir_tree.listed_names_checked} listed names checked; inode checked "
             f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}, "
             f"link count {self._dir_tree.observed_checks['nlink']} (hard-linked "
-            f"{self._dir_tree.observed_checks['shared nlink']}); "
+            f"{self._dir_tree.observed_checks['shared nlink']}), against renamed-away inodes "
+            f"{self._dir_tree.observed_checks['renamed away']}; "
             f"{self._dir_tree.old_data_checked} reads of old data; {scrub['regions']} regions scrubbed "
             f"({scrub['with_data']} holding data, {scrub['stamps']} stamps); symlinks read {links['text']} times, "
             f"resolved to a file {links['file']}, a directory {links['dir']}, nothing (dangling) {links['dangling']}; "
