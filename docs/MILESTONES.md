@@ -16,7 +16,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M5 State hygiene, cleanup, reproducibility | Done |
 | M6 Metadata direction | Done |
 | M7 Hard links and symlinks | Done |
-| M8 Full checks, several hosts, NFSv4.1 | In progress (M8.3 open) |
+| M8 Full checks, several hosts, NFSv4.1 | Done |
 
 ---
 
@@ -846,7 +846,7 @@ suspect.
       host: 1,293,252 operations, 0 critical errors; `--verify` read all
       102,218 files. A run only starts once every client has started its
       workers, so both took part.
-- [ ] **M8.3 NFSv4.1.** `-m nfs4.1` exists but has no recorded lab run. Check
+- [x] **M8.3 NFSv4.1.** `-m nfs4.1` exists but has no recorded lab run. Check
       first: errors that differ from v3 (locks are part of the protocol, no
       NLM), and delegations, which let a client skip the server for names
       and attributes. Change the model only for what a run shows.
@@ -857,7 +857,13 @@ suspect.
         racing delete invalidated with `EIO` during lock-state recovery,
         where NFSv3/NLM answers `ESTALE`. The client now reports the lock
         `EIO` as `ESTALE`, so it counts only when no delete/rename raced.
-  - [ ] One-host hour with the fix, then the same on both VMs.
+  - [x] One client VM, 1 h (Dec 30): 1,543,807 operations, 0 critical
+        errors, link count on hard-linked files checked 25,804 times,
+        renamed-away inodes 65,008 times; `--verify` read all 102,038
+        files. No other model change was needed: delegations produced no
+        unexplained errors.
+  - [x] Both client VMs, 1 h: 1,269,933 operations, 0 critical errors;
+        `--verify` read all 102,119 files.
 
 Later, not in M8:
 
