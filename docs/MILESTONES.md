@@ -852,6 +852,12 @@ suspect.
       and attributes. Change the model only for what a run shows.
       Exit: 1 h `--strict` on one host, then on several, 0 critical errors
       or each one explained as a server or client bug.
+  - [x] First runs (Dec 30): the 60 s check was clean; the soak stopped at
+        startup on a lock `EIO`. NFSv4.1 answers a lock whose stateid a
+        racing delete invalidated with `EIO` during lock-state recovery,
+        where NFSv3/NLM answers `ESTALE`. The client now reports the lock
+        `EIO` as `ESTALE`, so it counts only when no delete/rename raced.
+  - [ ] One-host hour with the fix, then the same on both VMs.
 
 Later, not in M8:
 
