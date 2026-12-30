@@ -891,6 +891,41 @@ def test_enolck_on_unlock_is_reported_as_unlock_failure(h, monkeypatch):
         assert msg['result'] == 'failed' and msg['error_code'] == error_codes.UNLOCK_FAILED
 
 
+def test_eio_on_lock_is_reported_as_stale_handle(h, monkeypatch):
+    """NFSv4.1 accounts a lock whose stateid a racing delete invalidated as EIO during lock-state recovery, where
+    NFSv3/NLM answers ESTALE (seen in the NFSv4.1 lab runs, M8.3)."""
+    h.run('touch')
+
+    def lockf(fd, cmd, *args):
+        if cmd != client_actions.fcntl.LOCK_UN:
+            raise OSError(errno.EIO, 'Input/output error')
+        return client_actions.fcntl.lockf(fd, cmd, *args)
+
+    monkeypatch.setattr(h.client.flock, 'lockf', lockf)
+    for action in ('read', 'write'):
+        msg = h.execute(h.dispatch(action))
+        assert msg['result'] == 'failed' and msg['error_code'] == errno.ESTALE
+
+
+def test_eio_on_lock_racing_a_delete_is_benign(h, monkeypatch):
+    h.run('touch')
+    h.run('write')
+    read = h.dispatch('read')
+    pin(h, monkeypatch, name_of(read))
+    assert h.run('delete')[2] is False
+    open(h.path_of(read['data']['target']), 'w').close()  # recreated under the same name, as a hot file is
+
+    def lockf(fd, cmd, *args):
+        if cmd != client_actions.fcntl.LOCK_UN:
+            raise OSError(errno.EIO, 'Input/output error')
+        return client_actions.fcntl.lockf(fd, cmd, *args)
+
+    monkeypatch.setattr(h.client.flock, 'lockf', lockf)
+    msg = h.execute(read)
+    assert msg['result'] == 'failed' and msg['error_code'] == errno.ESTALE
+    assert h.complete(read, msg) is False
+
+
 def test_written_data_reaches_the_file_before_the_unlock(h, monkeypatch):
     """NFS mounts report st_blksize up to 1 MB, which Python uses as the buffer size."""
     fdopen, at_unlock = os.fdopen, []

@@ -131,6 +131,11 @@ def acquire_lock(flock, fd, lock_type, length, offset):
     except OSError as os_error:
         if os_error.errno in (errno.EAGAIN, errno.EACCES):
             raise DynamoException(error_codes.LOCK_CONTENTION, "Byte range is locked by another process")
+        if os_error.errno == errno.EIO:
+            # NFSv4.1 answers a lock whose stateid a racing delete/rename invalidated with EIO while the client
+            # recovers lock state, where NFSv3/NLM answers ESTALE; reported as ESTALE so the server judges it
+            # the same way (benign only when a delete/rename raced, see STALE_HANDLE_ERRORS)
+            raise DynamoException(errno.ESTALE, "Lock state lost")
         raise
 
 
@@ -139,8 +144,8 @@ def release_lock(flock, fd, length, offset):
         flock.lockf(fd, fcntl.LOCK_UN, length, offset, 0)
     except OSError as os_error:
         # Linux reports any non-granted NLM UNLOCK reply as ENOLCK, including NLM4_STALE_FH for a file that was
-        # removed or replaced while it was open
-        if os_error.errno == errno.ENOLCK:
+        # removed or replaced while it was open; on NFSv4 an unlock during lock-state recovery can come back EIO
+        if os_error.errno in (errno.ENOLCK, errno.EIO):
             raise DynamoException(error_codes.UNLOCK_FAILED, "Unlock was not granted by the lock server")
         raise
 
