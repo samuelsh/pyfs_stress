@@ -71,13 +71,12 @@ class Mounter:
                                                                               self.export, mount_point),
                                                      sudo=self.sudo)
         elif 'smb' in self.mount_type:
-            with open(DYNAMO_PATH + "/client/smb_params.json") as f:
-                smb_params = json.load(f)
             mtype = self.mount_type.strip('smb')
-            shell_utils.ShellUtils.run_shell_command('mount', '-t cifs //{0}/{1} {2} -o vers={3},user={4}/{5}%{6}'.
-                                                     format(self.server, self.export, mount_point, mtype,
-                                                            smb_params['domain'], smb_params['user'],
-                                                            smb_params['password']))
+            share = self.export.lstrip('/')
+            shell_utils.ShellUtils.run_shell_command(
+                'mount', '-t cifs //{0}/{1} {2} -o {3}'.format(
+                    self.server, share, mount_point, self._smb_options(mtype)),
+                sudo=self.sudo)
         self.mount_points.append(mount_point)
         if not os.path.ismount(mount_point):
             self.logger.error('mount failed! type: {0} server: {1} export: {2} mount point: {3}'.
@@ -89,6 +88,26 @@ class Mounter:
         if self.mount_options:
             options += ',' + self.mount_options
         return options
+
+    # mount_type minus 'smb' -> vers= value the cifs module accepts (it takes '3' but not '2')
+    SMB_VERS = {'1': '1.0', '2': '2.0', '21': '2.1', '3': '3'}
+
+    def _smb_options(self, smb_version, smb_params=None):
+        if smb_params is None:
+            with open(os.path.expanduser(DYNAMO_PATH) + "/client/smb_params.json") as f:
+                smb_params = json.load(f)
+        parts = ['vers={}'.format(self.SMB_VERS.get(smb_version, smb_version)),
+                 'username={}'.format(smb_params['user']),
+                 'password={}'.format(smb_params['password'])]
+        if smb_params.get('domain'):
+            parts.append('domain={}'.format(smb_params['domain']))
+        if 'uid=' not in self.mount_options:
+            parts.append('uid={}'.format(os.getuid()))
+        if 'gid=' not in self.mount_options:
+            parts.append('gid={}'.format(os.getgid()))
+        if self.mount_options:
+            parts.append(self.mount_options)
+        return ','.join(parts)
 
     def get_random_mountpoint(self):
         return random.choice(self.mount_points)
@@ -124,13 +143,16 @@ class Mounter:
                     self.logger.error("Mount error {} {}".format(socket.gethostname(), e))
 
             elif 'smb' in self.mount_type:
-                with open(DYNAMO_PATH + "/client/smb_params.json") as f:
-                    smb_params = json.load(f)
                 mtype = self.mount_type.strip('smb')
-                shell_utils.ShellUtils.run_shell_command('mount', '-t cifs //{0}/{1} {2} -o vers={3},user={4}/{5}%{6}'.
-                                                         format(vip, self.export, mount_point, mtype,
-                                                                smb_params['domain'], smb_params['user'],
-                                                                smb_params['password']))
+                share = self.export.lstrip('/')
+                try:
+                    if not os.path.ismount(mount_point):
+                        self.retry_method(shell_utils.ShellUtils.run_shell_command, 'mount',
+                                          '-t cifs //{0}/{1} {2} -o {3}'.format(
+                                              vip, share, mount_point, self._smb_options(mtype)),
+                                          sudo=self.sudo)
+                except RuntimeError as e:
+                    self.logger.error("Mount error {} {}".format(socket.gethostname(), e))
             self.mount_points.append(mount_point)
             if not os.path.ismount(mount_point):
                 self.logger.error('mount failed! type: {} server: {} export: {} mount point: {}'.

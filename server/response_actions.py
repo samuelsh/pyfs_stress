@@ -130,7 +130,7 @@ def _check_observed(logger, incoming_message, dir_tree, request):
         return False
     action = incoming_message['action']
     _, f = _lookup(dir_tree, request['target'])
-    if f is not None and request.get('moved_inos') and not dir_tree.name_cache_s:  # a cached lookup may be old
+    if f is not None and dir_tree.check_ino and request.get('moved_inos') and not dir_tree.name_cache_s:  # a cached lookup may be old
         dir_tree.observed_checks['renamed away'] += 1
         what = (f"{action} of {request['target']} (mount {incoming_message.get('mount_point')}) reached inode "
                 f"{seen['ino']}, which was renamed away from that name before the {action} was sent")
@@ -142,17 +142,20 @@ def _check_observed(logger, incoming_message, dir_tree, request):
                 if inode.ino is None:
                     inode.suspects.append((seen['ino'], what))
     critical = False
-    if 'hgen' in request and not _handles_raced(dir_tree, request):
+    if dir_tree.check_ino and 'hgen' in request and not _handles_raced(dir_tree, request):
         for what in f.saw_inode(seen['ino']):
             logger.error(f"Earlier {what}")
             critical = True
     if not request.get('exclusive'):
         return critical
-    checks = [('inode', seen['ino'], request['expect_ino'])]
+    # With check_ino off (SMB noserverino) the inode number is invented by the client's mount and the link
+    # count is that mount's stale view of it; the size, from the same fstat, still has to match
+    checks = [('inode', seen['ino'], request['expect_ino'])] if dir_tree.check_ino else []
     if action in SIZE_CHECKED:
         checks.append(('size', seen['seen_size'], request['expect_size']))
-        nlink = request.get('expect_nlink')
-        checks.append(('nlink' if nlink == 1 else 'shared nlink', seen['nlink'], nlink))
+        if dir_tree.check_ino:
+            nlink = request.get('expect_nlink')
+            checks.append(('nlink' if nlink == 1 else 'shared nlink', seen['nlink'], nlink))
     for what, got, expected in checks:
         if expected is None:
             continue
@@ -211,6 +214,13 @@ def list_success(logger, incoming_message, dir_tree, request):
         return False
     cutoff = request['listed_at'] - dir_tree.name_cache_s if dir_tree.name_cache_s else float('inf')
     listed = {n for n in incoming_message['data']['names'] if not n.startswith('.nfs')}
+    listed_dirs = set(incoming_message['data']['dirs'])
+    if not dir_tree.check_ino:
+        # SMB: a listing can report a file as a directory and a directory as a file (simultaneous listings of
+        # one directory on several mounts disagreed only in the types, while lookups saw the right ones), so
+        # only the names are judged here, not which kind each name is; other operations still verify types
+        listed |= listed_dirs
+        listed_dirs = set(listed)
     missing, unexpected = [], []
     for f in d._files:
         present = f.name in listed
@@ -235,12 +245,13 @@ def list_success(logger, incoming_message, dir_tree, request):
     # Untracked names are judged only with the subdirectories below: a subdirectory renamed while the scan ran can
     # be reported as a name (its stat then fails), and no longer exists under that name in the model
     if not d.child_ops and d.child_ops_done <= request['seq'] and d.child_changed_at <= cutoff:
-        unexpected += sorted(listed - d.unsure_names - d.renaming_to)  # never tracked here, or pruned once removed
         expected_dirs = {name for name, c in d.children.items() if c.ondisk}
-        listed_dirs = set(incoming_message['data']['dirs'])
+        # never tracked here, or pruned once removed; tracked directories are in listed only when types are off
+        unexpected += sorted(listed - expected_dirs - d.unsure_names - d.renaming_to)
         dir_tree.listed_names_checked += len(expected_dirs | listed_dirs)
         missing += [n + '/' for n in sorted(expected_dirs - listed_dirs)]
-        unexpected += [n + '/' for n in sorted(listed_dirs - expected_dirs)]
+        if dir_tree.check_ino:  # with types off, untracked names above already cover the listed directories
+            unexpected += [n + '/' for n in sorted(listed_dirs - expected_dirs)]
     if not missing and not unexpected:
         return False
     logger.error(f"Listing of {request['target']} (mount {incoming_message.get('mount_point')}) differs: "
@@ -467,7 +478,7 @@ def readlink_success(logger, incoming_message, dir_tree, request):
         got = 'dangling' if data['follow_errno'] == errno.ENOENT else f"errno {data['follow_errno']}"
     else:
         got = 'dir' if data['follow_dir'] else 'file'
-    if got == 'file' and request['follow_ino'] not in (None, data['follow_ino']):
+    if dir_tree.check_ino and got == 'file' and request['follow_ino'] not in (None, data['follow_ino']):
         got = f"inode {data['follow_ino']}, expected {request['follow_ino']}"
     if got != expected:
         logger.error(f"Symlink {request['target']} (mount {mount}) to {request['follow_target']} resolved to {got}, "

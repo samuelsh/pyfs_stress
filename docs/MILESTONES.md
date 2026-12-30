@@ -864,13 +864,66 @@ suspect.
         unexplained errors.
   - [x] Both client VMs, 1 h: 1,269,933 operations, 0 critical errors;
         `--verify` read all 102,119 files.
+- [x] **M9 SMB.** `-m smb1|smb2|smb3` existed but could not run: the `cifs`
+      mount ran without `sudo`, ignored `--mount_options`, and used one
+      hard-coded credential format. It now mounts with `sudo`, builds the
+      options from `client/smb_params.json` (`vers`, `username`, `password`,
+      optional `domain`, `uid`/`gid` from the client user), and maps the
+      mount type to a `vers=` value the kernel accepts (`smb2` is `2.0`;
+      a bare `2` is rejected). The controller no longer passes the NFS
+      `lookupcache=` option to SMB.
+      Exit: 1 h `--strict` on SMB3, 0 critical errors, clean `--verify`;
+      the model changes below are each for server or client behaviour a run
+      showed, not for what NFS does.
+  - [x] SMB defaults, prepended for every `smb*` mount unless the user set
+        them: `cache=none,actimeo=0,mfsymlinks,closetimeo=0,noserverino`.
+        `closetimeo=0` closes the server handle at close time instead of
+        about a second later; while it lingers, a rename-over or delete of
+        that name through another mount fails with `EACCES`.
+        `cache=none` removes stale reads across mounts. `mfsymlinks` stores
+        symlinks the Unix way; native SMB links cannot be created or read
+        back portably. `noserverino` is the big one: with server inode
+        numbers on, the CIFS client disables them mid-run ("Autodisabling
+        the use of server inode numbers") as soon as a directory listing on
+        one mount races changes made through another mount and the server
+        returns a zero file id for an entry. Reproducible in under a second
+        with two mounts; no single-mount workload triggers it. The
+        synthetic inode numbers used instead are stable within one mount
+        but differ per mount, so for SMB the controller does not compare
+        inode numbers or link counts across mounts (`check_ino` off; sizes
+        still checked). Passing `serverino` in `--mount_options` turns the
+        checks back on.
+  - [x] Name caching: the CIFS client answers a deleted-then-recreated
+        name with `ENOENT` on other mounts for about a second, even with
+        `cache=none,actimeo=0`. The SMB name-cache window therefore has a
+        2 s floor, on top of any `actimeo`/`acdirmax` given.
+  - [x] Listings judge names only, not entry types, when `check_ino` is
+        off: a listing was seen reporting a file as a directory and a
+        directory as a file while simultaneous listings on other mounts
+        and lookups themselves were correct. Types are still verified by
+        open/stat/readlink operations. Passing `serverino` restores strict
+        listing types.
+  - [x] Hot-file overlap is off for SMB (`contended_op_ratio=0`): a file
+        open through one connection and deleted or renamed over through
+        another is delete-pending, and opens, locks and writes against it
+        fail with `EACCES`/`EINVAL` until the last handle closes, where NFS
+        lets the name go. Operations are serialized per file instead.
+  - [x] First runs (Dec 30, stock Rocky 9.6 VMs, SMB3, seed 7): 600 s
+        `--strict` on one client, 297,722 operations, 0 critical errors,
+        `--verify` read all 26,286 files; 600 s `--strict` on both clients,
+        480,465 operations, 0 critical errors, `--verify` read all 38,335
+        files.
+  - [x] Both client VMs, 1 h `--strict`: 3,356,991 operations, 0 critical
+        errors; `--verify` read all 129,177 files. The first attempt
+        stopped after 40 s on a rename-over failing with `EACCES`: the
+        destination had been closed 167 ms earlier on another mount, but
+        the client's delayed close kept its server handle open, so the
+        rename hit a sharing violation. `closetimeo=0` (above) is the fix.
+  - [x] `smb1`/`smb2` mount with well-formed options now, but the test
+        server negotiates SMB3 only: SMB 2.0 is refused and SMB 1.0 gets an
+        invalid response, so those dialects have no recorded run.
 
 Later, not in M8:
-
-- SMB: needs code before a first run. The `cifs` mount runs without `sudo`
-  and ignores `--mount_options`, while the controller still takes
-  `lookupcache=none` as "no name caching". Rename-over, delete of open files
-  and links also behave differently from NFS.
 - Automated failover: the manual one passed (M6). Script it once M8.2 gives
   a baseline to compare with.
 - `chmod`/`chown`, xattrs, data through symlinks: new checks, after the

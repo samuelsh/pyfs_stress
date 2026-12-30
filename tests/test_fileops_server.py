@@ -45,6 +45,32 @@ class TestGetArgs:
         assert fileops_server.name_cache_s('lookupcache=all') == 60
         assert fileops_server.name_cache_s('lookupcache=pos,actimeo=5,acdirmax=20') == 20
         assert fileops_server.name_cache_s('lookupcache=all,noac') == 0
+        assert fileops_server.name_cache_s('', 'smb3') == 2
+        assert fileops_server.name_cache_s('actimeo=0', 'smb3') == 2
+        assert fileops_server.name_cache_s('cache=none', 'smb3') == 2
+        assert fileops_server.name_cache_s('actimeo=5', 'smb3') == 5
+
+    def test_smb_mount_options_default_to_no_cache_no_serverino(self, monkeypatch):
+        monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c', '-m', 'smb3'])
+        args = get_args()
+        assert args.mount_options == 'cache=none,actimeo=0,mfsymlinks,closetimeo=0,noserverino'
+        assert fileops_server.check_ino(args.mount_options, args.mtype) is False
+        assert fileops_server.name_cache_s(args.mount_options, args.mtype) == 2
+
+    def test_smb_serverino_opt_in_keeps_inode_checks(self, monkeypatch):
+        monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c', '-m', 'smb2', '--mount_options', 'serverino'])
+        args = get_args()
+        assert 'noserverino' not in args.mount_options.split(',')
+        assert fileops_server.check_ino(args.mount_options, args.mtype) is True
+
+    def test_smb_serializes_operations_per_file(self):
+        assert fileops_server.apply_mtype_defaults({}, 'smb3') == {'contended_op_ratio': 0}
+        assert fileops_server.apply_mtype_defaults({}, 'nfs3') == {}
+
+    def test_check_ino_last_option_wins(self):
+        assert fileops_server.check_ino('noserverino,serverino', 'smb3') is True
+        assert fileops_server.check_ino('serverino,noserverino', 'smb3') is False
+        assert fileops_server.check_ino('noserverino', 'nfs3') is True
 
     def test_duration_is_int(self, monkeypatch):
         monkeypatch.setattr('sys.argv', ['fileops_server.py', 'c', '--duration', '300'])

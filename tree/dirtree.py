@@ -40,6 +40,9 @@ class DirTree(object):
         self.contended_op_ratio = CONTENDED_OP_RATIO
         # With an NFS lookup cache, a mount may resolve a path to what it named up to acdirmax seconds ago; 0 without
         self.name_cache_s = 0
+        # False on SMB mounts with noserverino: inode numbers are invented per mount, so neither the number nor
+        # the link count of a file can be compared with what another mount saw
+        self.check_ino = True
         self.root = Directory(self.file_names)
         self.root.ondisk = True
         self.active = []  # created on disk and not retired: these take file operations

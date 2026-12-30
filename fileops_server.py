@@ -99,14 +99,59 @@ def get_args():
                              "at the end of an earlier run (e.g. after a failover or upgrade) and check its data, "
                              "inode and size")
     args = parser.parse_args()
-    args.mount_options = ','.join(filter(None, ['lookupcache=' + args.lookupcache, args.mount_options]))
+    if args.mtype.startswith('nfs'):
+        args.mount_options = ','.join(filter(None, ['lookupcache=' + args.lookupcache, args.mount_options]))
+    elif args.mtype.startswith('smb'):
+        # cache=none: no stale reads across mounts. actimeo=0: no stale names/attributes. mfsymlinks: store
+        # symlinks the Unix way instead of native SMB links. closetimeo=0: close the server handle at close
+        # time, not ~1 s later; while it lingers, a rename or delete of that name through another mount fails
+        # with EACCES. noserverino: the kernel otherwise autodisables
+        # server inode numbers mid-run when a directory listing on one mount races changes via another mount
+        # and the server returns a zero file id for an entry; synthetic inode numbers are stable within a
+        # mount but differ across mounts, so inode/link-count checks are off then (see check_ino). An explicit
+        # serverino/noserverino in --mount_options wins over the default.
+        given = {o.split('=', 1)[0] for o in args.mount_options.split(',')}
+        defaults = ['cache=none', 'actimeo=0', 'mfsymlinks', 'closetimeo=0']
+        if 'serverino' not in given and 'noserverino' not in given:
+            defaults.append('noserverino')
+        args.mount_options = ','.join(filter(None, [','.join(defaults), args.mount_options]))
     return args
 
 
-def name_cache_s(mount_options):
-    """How long a client mounted with these NFS options may resolve a name as it was: acdirmax unless the lookup
-    cache is off. Later options override earlier ones, as for mount(8)."""
+def check_ino(mount_options, mtype='nfs3'):
+    """Whether inode numbers and link counts seen by operations can be compared across mounts. Off for SMB
+    mounts with noserverino (the default here): the client invents inode numbers per mount, so the same file
+    has a different number on each mount and hard links cannot be told apart by number."""
+    if not mtype.startswith('smb'):
+        return True
+    ino = None
+    for o in mount_options.split(','):
+        if o == 'serverino':
+            ino = True
+        elif o == 'noserverino':
+            ino = False
+    return ino is not False
+
+
+def apply_mtype_defaults(test_config, mtype):
+    """SMB run defaults. Overlapping operations on one file (hot files) are off for SMB: a file that is open
+    through one connection and deleted or renamed over through another is delete-pending on SMB, and opens,
+    locks and writes against it fail with EACCES/EINVAL until the last handle closes, where NFS lets the name
+    go. Serializing operations per file keeps those protocol semantics out of the correctness checks."""
+    if mtype.startswith('smb'):
+        test_config['contended_op_ratio'] = 0
+    return test_config
+
+
+def name_cache_s(mount_options, mtype='nfs3'):
+    """How long a client mounted with these options may resolve a name as it was: acdirmax unless the lookup
+    cache is off (NFS), or actimeo unless disabled (SMB, default 1 s). Later options override earlier ones."""
     opts = dict((o.split('=', 1) + [''])[:2] for o in mount_options.split(',') if o)
+    if mtype.startswith('smb'):
+        # The CIFS client caches a negative lookup for about a second even with cache=none, so a name deleted
+        # on one mount and recreated on another still answers ENOENT on the first mount for that long;
+        # actimeo adds positive-entry caching on top, hence the 2 s floor
+        return max(2, int(opts.get('acdirmax', opts.get('actimeo', 1))))
     if opts.get('lookupcache', 'all') == 'none' or 'noac' in opts:
         return 0
     return int(opts.get('acdirmax', opts.get('actimeo', 60)))
@@ -353,7 +398,9 @@ def main():
     clients_list = args.clients
     logger.info("Loading Test Configuration")
     test_config = load_config()
-    test_config['name_cache_s'] = name_cache_s(args.mount_options)
+    test_config['name_cache_s'] = name_cache_s(args.mount_options, args.mtype)
+    test_config['check_ino'] = check_ino(args.mount_options, args.mtype)
+    apply_mtype_defaults(test_config, args.mtype)
     logger.info("Starting SUB Logger process")
     sub_logger_process = Process(target=run_sub_logger, name="sub_logger",
                                  args=(socket.gethostbyname(socket.gethostname()), stop_event))

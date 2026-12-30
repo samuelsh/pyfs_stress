@@ -102,6 +102,42 @@ def test_write_reports_bytes_written(h):
     assert os.path.getsize(h.path_of(work['data']['target'])) >= msg['data']['offset'] + chunk
 
 
+def test_synthetic_inodes_are_not_checked_when_check_ino_is_off(plain, monkeypatch):
+    # SMB with noserverino: another mount invents a different inode number for the same file, and its link
+    # count is stale when a hard link is made through a different mount; the size is still checked
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    plain.dir_tree.check_ino = False
+    work = plain.dispatch('read')
+    assert work['data']['expect_ino'] is not None
+    msg = plain.execute(work)
+    msg['data']['ino'] += 1
+    msg['data']['nlink'] += 1
+    assert plain.complete(work, msg) is False
+    work = plain.dispatch('read')
+    msg = plain.execute(work)
+    msg['data']['seen_size'] += 1
+    assert plain.complete(work, msg) is True
+
+
+def test_a_listing_with_check_ino_off_judges_names_not_types(plain):
+    # SMB readdir can swap the file/directory types of two entries; with check_ino off the listing is judged
+    # by name only, but a name that is not listed at all is still detected
+    plain.dir_tree.check_ino = False
+    d = plain.only_dir()
+    plain.run('mkdir')
+    plain.dir_tree.active[:] = [d]  # keep listing the directory that holds the files, now with a subdirectory
+    work = plain.dispatch('list')
+    msg = plain.execute(work)
+    msg['data']['dirs'].append(msg['data']['names'].pop(0))   # a file reported as a directory
+    msg['data']['names'].append(msg['data']['dirs'].pop(0))   # the directory reported as a file
+    assert plain.complete(work, msg) is False
+    work = plain.dispatch('list')
+    msg = plain.execute(work)
+    msg['data']['names'].pop(0)
+    assert plain.complete(work, msg) is True
+
+
 def test_failure_message_uses_relative_target(h):
     work = h.dispatch('stat')
     os.remove(h.path_of(work['data']['target']))
