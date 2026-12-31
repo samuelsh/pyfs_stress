@@ -41,7 +41,8 @@ def involved(dir_tree, request):
         directory = dir_tree.get_dir(posixpath.dirname(request['target']), retired=True)
         return directory.chain() if directory is not None else []
     held = []
-    for target in _named_files(request) + ([request['follow_target']] if 'follow_target' in request else []):
+    # a readlink holds what its link resolves to, a data operation the symlink it goes through
+    for target in _named_files(request) + [request[k] for k in ('follow_target', 'via') if k in request]:
         directory = dir_tree.get_dir(target)
         if directory is None:
             directory, f = _lookup(dir_tree, target)
@@ -115,6 +116,11 @@ def response_action(logger, incoming_message, dir_tree, request):
         _, f = _lookup(dir_tree, path)
         if f is not None and f.group is not None:
             f.group.sync(f)
+    if request.get('via'):
+        if incoming_message['result'] == 'success':
+            dir_tree.link_checks[f'{action} via'] += 1
+        if critical:
+            logger.error(f"The {action} of {request['target']} above went through symlink {request['via']}")
     return bool(critical)
 
 

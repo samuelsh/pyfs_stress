@@ -17,6 +17,10 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M6 Metadata direction | Done |
 | M7 Hard links and symlinks | Done |
 | M8 Full checks, several hosts, NFSv4.1 | Done |
+| M9 SMB | Done for SMB3 |
+| M10 Data through symlinks | In progress |
+| M11 `chmod`/`chown` | Open |
+| M12 xattrs | Open |
 
 ---
 
@@ -878,8 +882,8 @@ suspect.
   - [x] SMB defaults, prepended for every `smb*` mount unless the user set
         them: `cache=none,actimeo=0,mfsymlinks,closetimeo=0,noserverino`.
         `closetimeo=0` closes the server handle at close time instead of
-        about a second later; while it lingers, a rename-over or delete of
-        that name through another mount fails with `EACCES`.
+        about a second later; a handle that lingers is the likely cause of a
+        rename-over through another mount failing with `EACCES`.
         `cache=none` removes stale reads across mounts. `mfsymlinks` stores
         symlinks the Unix way; native SMB links cannot be created or read
         back portably. `noserverino` is the big one: with server inode
@@ -915,16 +919,24 @@ suspect.
         files.
   - [x] Both client VMs, 1 h `--strict`: 3,356,991 operations, 0 critical
         errors; `--verify` read all 129,177 files. The first attempt
-        stopped after 40 s on a rename-over failing with `EACCES`: the
-        destination had been closed 167 ms earlier on another mount, but
-        the client's delayed close kept its server handle open, so the
-        rename hit a sharing violation. `closetimeo=0` (above) is the fix.
-  - [x] `smb1`/`smb2` mount with well-formed options now, but the test
-        server negotiates SMB3 only: SMB 2.0 is refused and SMB 1.0 gets an
-        invalid response, so those dialects have no recorded run.
+        stopped within seconds on a rename-over failing with `EACCES`; the
+        destination had been created and closed 167 ms earlier on another
+        mount. The likely cause is the client's delayed close, which keeps
+        the server handle open. With `closetimeo=0` (above) the 1 h run did
+        not hit it again; the cause was not isolated further.
+  - [ ] `smb1` and `smb2` have no recorded run. The options are well-formed
+        now, but the test server refused SMB 2.0, and an SMB 1.0 mount hung
+        after invalid responses. SMB 2.1 gave no recorded result.
 
-Later, not in M8:
-- Automated failover: the manual one passed (M6). Script it once M8.2 gives
-  a baseline to compare with.
-- `chmod`/`chown`, xattrs, data through symlinks: new checks, after the
-  existing ones have run on every setup above.
+- [ ] **M10 Data through symlinks.** A share of `read`, `write` and
+      `truncate` opens its file through a tracked symlink. The request still
+      names the file, so every existing data, size and inode check applies.
+      Exit: 1 h `--strict` on NFSv3 and on SMB3, 0 critical errors, non-zero
+      counts for all three operations, clean `--verify`.
+- [ ] **M11 `chmod`/`chown`.** Expected mode and owner per file, checked by
+      operations on other mounts. NFS first: SMB mounts force `uid`/`gid`.
+- [ ] **M12 xattrs.** Set, get, list and remove, skipped where the client or
+      server does not support them.
+
+Not planned: automated failover. Triggering one is specific to each server,
+and `--verify` already checks the data after a failover done by any means.

@@ -19,6 +19,7 @@ OLD_DATA_READ_RATIO = 0.1  # share of reads that re-check files of retired direc
 LINK_TO_FILE_RATIO = 0.7  # share of symlinks that point to a file; the others point to a directory
 ABSOLUTE_LINK_RATIO = 0.5
 LINK_OP_RATIO = 0.2  # share of delete/rename picks that target a symlink when the directory has one
+VIA_LINK_RATIO = 0.2  # share of read/write/truncate picks that try to reach their file through a symlink
 
 
 def request_action(action, logger, dir_tree, **kwargs):
@@ -163,6 +164,32 @@ def old_data_read(entry):
             'tid': 0, 'old_data': True, 'exclusive': True, 'expect_ino': entry['ino'], 'expect_size': entry['size']}
 
 
+def _linked_file(dir_tree, link_dir, link):
+    """(path, file) that `link` resolves to if it is a tracked file whose existence is exact and that nothing is
+    using, else None."""
+    path = link_dir.link_target(link)
+    d = dir_tree.get_dir(posixpath.dirname(path))
+    f = d.get_file_by_name(posixpath.basename(path)) if d is not None else None
+    if f is None or not f.existence_known or f.busy or not f.ns_quiet or d.blocked or dir_tree.unsure_name(f):
+        return None
+    return path, f
+
+
+def _pick_data_file(dir_tree):
+    """(path, file, symlink path or None) for a read, write or truncate, or None. The request's target is always the
+    file itself, so its result is judged the same way whichever path the client opened."""
+    d = dir_tree.get_random_dir()
+    if d is None:
+        return None
+    if d.links and random.random() < VIA_LINK_RATIO:
+        link = d.get_random_link()
+        linked = _linked_file(dir_tree, d, link) if link is not None else None
+        if linked is not None and linked[1].ondisk:
+            return linked + (f'{d.path}/{link.name}',)
+    f = d.get_random_file()
+    return (f'{d.path}/{f.name}', f, None) if f else None
+
+
 def read_request(logger, dir_tree, **kwargs):
     if dir_tree.archive and random.random() < OLD_DATA_READ_RATIO:
         d, name, content = random.choice(dir_tree.archive)
@@ -170,14 +197,12 @@ def read_request(logger, dir_tree, **kwargs):
             return None
         return old_data_read(dict(content, target=f'{d.path}/{name}', run_id=dir_tree.run_id))
     data = {}
-    rdir = dir_tree.get_random_dir()
-    if not rdir:
+    pick = _pick_data_file(dir_tree)
+    if pick is None:
         return None
-    rfile = rdir.get_random_file()
-    if not rfile:
-        return None
-    fname = rfile.name
-    target = f'{rdir.path}/{fname}'
+    target, rfile, via = pick
+    if via:
+        data['via'] = via
     rfile.tid += 1
     unsure = dir_tree.unsure_name(rfile)
     _expect_file(data, rfile, unsure=unsure)
@@ -196,14 +221,12 @@ def read_request(logger, dir_tree, **kwargs):
 
 def write_request(logger, dir_tree, **kwargs):
     data = {}
-    wdir = dir_tree.get_random_dir()
-    if not wdir:
+    pick = _pick_data_file(dir_tree)
+    if pick is None:
         return None
-    wfile = wdir.get_random_file()
-    if not wfile:
-        return None
-    fname = wfile.name
-    target = f'{wdir.path}/{fname}'
+    target, wfile, via = pick
+    if via:
+        data['via'] = via
     wfile.tid += 1
     unsure = dir_tree.unsure_name(wfile)
     _expect_file(data, wfile, unsure=unsure)
@@ -342,14 +365,11 @@ def readlink_request(logger, dir_tree, **kwargs):
         if to.ondisk and not to.blocked:
             data['follow'], data['follow_target'] = 'dir', to.path
         return data
-    to = d.link_target(link)
-    tdir = dir_tree.get_dir(posixpath.dirname(to))
-    f = tdir.get_file_by_name(posixpath.basename(to)) if tdir is not None else None
-    if f is not None and f.existence_known and not f.busy and f.ns_quiet and not tdir.blocked \
-            and not dir_tree.unsure_name(f):
+    linked = _linked_file(dir_tree, d, link)
+    if linked is not None:
+        data['follow_target'], f = linked
         data['follow'] = 'file' if f.ondisk else 'dangling'
         data['follow_ino'] = f.ino
-        data['follow_target'] = to
     return data
 
 
@@ -375,14 +395,12 @@ def link_request(logger, dir_tree, **kwargs):
 
 def truncate_request(logger, dir_tree, **kwargs):
     data = {}
-    tdir = dir_tree.get_random_dir()
-    if not tdir:
+    pick = _pick_data_file(dir_tree)
+    if pick is None:
         return None
-    file_to_truncate = tdir.get_random_file()
-    if not file_to_truncate:
-        return None
-    fname = file_to_truncate.name
-    target = f'{tdir.path}/{fname}'
+    target, file_to_truncate, via = pick
+    if via:
+        data['via'] = via
     uuid = file_to_truncate.uuid
     file_to_truncate.tid += 1
     unsure = dir_tree.unsure_name(file_to_truncate)

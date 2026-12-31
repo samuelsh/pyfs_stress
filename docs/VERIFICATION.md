@@ -53,6 +53,13 @@ directories they sit in. Listings expect created links, and a directory holding 
 in flight, so `ENOENT` on `readlink`, `delete`, or `rename` of a tracked symlink is critical, and listings
 verify both removed and renamed symlink names.
 
+A share of `read`, `write` and `truncate` operations opens its file through a symlink, when the picked directory
+has one that resolves to an idle tracked file that exists. The link and the file are both held, and the result is
+judged as if the file had been opened by name: data, size, inode and link count must match, and `ENOENT` is
+critical. Data written through a link is thus verified by name and the reverse. An absolute link leads through
+the mount of the client that created it, which may differ from the mount the operation started on. The summary
+counts these operations ("through symlinks").
+
 `link` adds a hard link, a new name for a tracked file, possibly in another directory. An operation on one
 name holds every name of the inode, and its result updates what all of them expect, so data written through
 one name is verified through the others. `read`, `write` and `truncate` also check the link count. Deletes,

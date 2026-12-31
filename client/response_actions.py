@@ -239,11 +239,16 @@ def stat(mount_point, incoming_data, **kwargs):
     return outgoing_data
 
 
+def data_path(mount_point, incoming_data):
+    """The path to open: the target, or a symlink that resolves to it."""
+    return mount_point + incoming_data.get('via', incoming_data['target'])
+
+
 def read(mount_point, incoming_data, **kwargs):
     flock = kwargs['flock']
     offset = incoming_data['offset']
     chunk_size = incoming_data['chunk_size']
-    f_path = ''.join([mount_point, incoming_data['target']])
+    f_path = data_path(mount_point, incoming_data)
     # The default buffer is st_blksize, up to 1 MB on NFS, and every read is rounded up to it
     with open(f_path, 'rb', buffering=KB4) as f:
         outgoing_data = observed(os.fstat(f.fileno()))
@@ -276,9 +281,11 @@ def write(mount_point, incoming_data, **kwargs):
     chunk_size = CHUNK_SIZES[int(random.random() * len(CHUNK_SIZES))]
     pattern_to_write = stamped(incoming_data['run_id'], incoming_data['write_id'], offset, chunk_size)
     data_hash = xxhash.xxh64(pattern_to_write).intdigest()
-    file_path = ''.join([mount_point, incoming_data['target']])
-    # Create a missing file without O_TRUNC: two writers racing to create it must not wipe each other's data
-    with os.fdopen(os.open(file_path, os.O_RDWR | os.O_CREAT, 0o666), 'r+b') as f:
+    file_path = data_path(mount_point, incoming_data)
+    # Create a missing file without O_TRUNC: two writers racing to create it must not wipe each other's data. Through
+    # a symlink the file exists; creating would hide a missing link behind a new file under the link's name
+    create = 0 if 'via' in incoming_data else os.O_CREAT
+    with os.fdopen(os.open(file_path, os.O_RDWR | create, 0o666), 'r+b') as f:
         outgoing_data.update(observed(os.fstat(f.fileno())))
         acquire_lock(flock, f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, chunk_size, offset)
         f.seek(offset)
@@ -367,7 +374,7 @@ def truncate(mount_point, incoming_data, **kwargs):
     outgoing_data = {}
     padding = random.choice(PADDING)
     offset = random.choice(OFFSETS_LIST) + padding
-    with open(''.join([mount_point, incoming_data['target']]), 'r+b') as fp:
+    with open(data_path(mount_point, incoming_data), 'r+b') as fp:
         outgoing_data.update(observed(os.fstat(fp.fileno())))
         fp.truncate(offset)
         fp.flush()

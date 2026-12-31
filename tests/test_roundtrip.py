@@ -1379,6 +1379,73 @@ def test_a_symlink_removed_while_a_listing_ran_is_not_judged(plain, monkeypatch)
     assert complete_held(plain, listing, list_held, list_msg) is False
 
 
+def link_to_written(harness, monkeypatch, absolute=False):
+    """A symlink to the file holding data, which every read, write and truncate then goes through."""
+    f = written(harness.only_dir())
+    pin(harness, monkeypatch, f.name)
+    link = make_link(harness, monkeypatch, absolute=absolute)
+    monkeypatch.setattr(request_actions, 'VIA_LINK_RATIO', 1)
+    return link, f
+
+
+@pytest.mark.parametrize('absolute', [False, True])
+def test_data_written_through_a_symlink_is_verified_both_ways(plain, monkeypatch, absolute):
+    link, f = link_to_written(plain, monkeypatch, absolute)
+    for action in ('read', 'write', 'read', 'truncate', 'write'):
+        work, msg, critical = plain.run(action)
+        assert work['data']['via'].endswith(link.name) and work['data']['target'].endswith(f.name)
+        assert msg['result'] == 'success' and not critical
+    assert os.path.islink(link_path(plain, link))
+    assert [plain.dir_tree.link_checks[f'{a} via'] for a in ('read', 'write', 'truncate')] == [2, 2, 1]
+    monkeypatch.setattr(request_actions, 'VIA_LINK_RATIO', 0)
+    work, _, critical = plain.run('read')
+    assert 'via' not in work['data'] and work['data']['verify_data'] and work['data']['chunk_size'] and not critical
+
+
+def test_corruption_read_through_a_symlink_is_detected(plain, monkeypatch):
+    link_to_written(plain, monkeypatch)
+    work = plain.dispatch('read')
+    corrupt(plain, work)
+    assert 'via' in work['data'] and plain.complete(work, plain.execute(work)) is True
+
+
+@pytest.mark.parametrize('action', ['read', 'write', 'truncate'])
+def test_a_symlink_reaching_another_file_is_detected(plain, monkeypatch, action):
+    link, f = link_to_written(plain, monkeypatch)
+    assert plain.run('read')[2] is False  # the inode is known
+    other = next(n for n in file_names(plain) if n != f.name)
+    path = link_path(plain, link)
+    os.remove(path)
+    os.symlink(other, path)
+    assert plain.run(action)[2] is True
+
+
+@pytest.mark.parametrize('action', ['read', 'write', 'truncate'])
+def test_a_symlink_missing_under_a_data_operation_is_critical(plain, monkeypatch, action):
+    link, _ = link_to_written(plain, monkeypatch)
+    os.remove(link_path(plain, link))
+    _, msg, critical = plain.run(action)
+    assert msg['error_code'] == errno.ENOENT and critical
+
+
+def test_a_data_operation_holds_its_symlink_and_file(plain, monkeypatch):
+    link, f = link_to_written(plain, monkeypatch)
+    work, held = dispatch_held(plain, 'write')
+    assert link in held and f in held and plain.only_dir().get_random_link() is None
+    assert complete_held(plain, work, held, plain.execute(work)) is False
+    assert not link.busy and not f.busy
+
+
+def test_data_operations_through_a_symlink_need_an_idle_existing_file(plain, monkeypatch):
+    _, f = link_to_written(plain, monkeypatch)
+    for attr, value in (('busy', 1), ('ondisk', False), ('contended', True)):
+        before = getattr(f, attr)
+        setattr(f, attr, value)
+        assert 'via' not in plain.dispatch('read')['data'], attr
+        setattr(f, attr, before)
+    assert 'via' in plain.dispatch('read')['data']
+
+
 # --- hard links ---------------------------------------------------------------------------------------------------
 
 def written(directory):

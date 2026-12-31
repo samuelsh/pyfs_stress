@@ -355,6 +355,8 @@ class Controller(object):
             f"{self._dir_tree.old_data_checked} reads of old data; {scrub['regions']} regions scrubbed "
             f"({scrub['with_data']} holding data, {scrub['stamps']} stamps); symlinks read {links['text']} times, "
             f"resolved to a file {links['file']}, a directory {links['dir']}, nothing (dangling) {links['dangling']}; "
+            f"through symlinks: {links['read via']} reads, {links['write via']} writes, "
+            f"{links['truncate via']} truncates; "
             f"{in_flight} jobs without a result")
 
     def _check_read_coverage(self):
