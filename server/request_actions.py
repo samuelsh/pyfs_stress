@@ -69,6 +69,8 @@ def _expect_file(data, f, removes=False, unsure=False):
     if a removal were in flight."""
     data['unsure'] = unsure
     data['verify_exists'] = f.ondisk and f.ns_quiet and not unsure
+    if f.ondisk is None and f.replace_failed and f.ns_quiet and not unsure:
+        data['replace_failed'] = True  # expected on disk but for a failed rename over it: ENOENT is counted
     data['ns_quiet'] = f.ns_quiet and not unsure
     data['handles_quiet'] = f.handles_quiet and not unsure
     # Nothing else touches an exclusive file while the request runs, so the inode and size it sees must match

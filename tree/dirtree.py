@@ -57,6 +57,7 @@ class DirTree(object):
         self.read_checks = Counter()  # successful reads by outcome: verified, verified_empty, skipped
         self.listed_names_checked = 0
         self.observed_checks = Counter()  # inode and size seen by operations, compared with the expected ones
+        self.tolerated = Counter()  # suspicious results let through although their cause is not known
         self.link_checks = Counter()  # readlink results: link text compared, and what the link resolved to
         self.archive = []  # (directory, name, expected content) of files in retired directories; they never change
         self.old_data_checked = 0
@@ -409,6 +410,7 @@ class File(object):
         self.tid = 0  # incremental transaction id for each file
         self.last_actions = []
         self.ondisk = False
+        self.replace_failed = False  # ondisk is None only because a rename over the name failed
         self.size = 0
         self.size_known = True  # size is exact: no failed or overlapping data mutation since it was last set
         self.ino = None  # inode seen by an exclusive operation; kept across renames
@@ -484,6 +486,7 @@ class File(object):
         """A delete/rename of this name was dispatched. Whatever is created under the name afterwards starts
         empty; until a clean write completes in the new incarnation, its data is not verified."""
         self.ns_gen += 1
+        self.replace_failed = False
         self.pending_removes += 1
         self.leaving = self.inode or Inode(None)
         self.begin_replace()

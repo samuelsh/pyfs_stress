@@ -805,6 +805,7 @@ def test_read_eio_racing_rename_is_benign(tmp_path):
     harness.complete(rename, harness.execute(rename))
     read_msg.update(result='failed', error_code=errno.EIO, error_message='Input/output error')
     assert harness.complete(read, read_msg) is False
+    assert harness.dir_tree.tolerated == {'EIO with a delete/rename racing': 1}
 
 
 def test_read_eio_on_a_contended_file_is_benign_but_on_an_exclusive_one_is_critical(plain, monkeypatch):
@@ -824,6 +825,7 @@ def test_read_eio_on_a_contended_file_is_benign_but_on_an_exclusive_one_is_criti
     msg = plain.execute(work)
     msg.update(result='failed', error_code=errno.EIO, error_message='Input/output error')
     assert plain.complete(work, msg) is False
+    assert plain.dir_tree.tolerated == {'EIO on a contended read': 1}
 
 
 # --- NFS lookup cache ---------------------------------------------------------------------------------------------
@@ -1013,6 +1015,7 @@ def test_a_failed_rename_over_leaves_a_hot_destination_of_unknown_existence(plai
     pin(plain, monkeypatch, dst)
     work, msg, critical = plain.run('delete')
     assert msg['result'] == 'failed' and msg['error_code'] == errno.ENOENT and not critical
+    assert plain.dir_tree.tolerated == {'ENOENT after a failed rename over the name': 1}
 
 
 def test_written_data_reaches_the_file_before_the_unlock(h, monkeypatch):
@@ -1876,6 +1879,7 @@ def test_a_write_dispatched_during_a_removal_may_reach_a_renamed_away_inode(h, m
     assert h.complete(delete, h.execute(delete)) is False
     assert write_msg['data']['ino'] == old_ino
     assert h.complete(write, write_msg) is False
+    assert h.dir_tree.tolerated == {'renamed-away inode reached with a removal in flight': 1}
 
 
 def test_a_renamed_away_inode_learned_later_is_detected(h, monkeypatch):

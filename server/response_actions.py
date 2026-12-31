@@ -67,6 +67,14 @@ def generic_error_handler(logger, incoming_message):
     return True
 
 
+def _tolerate(logger, incoming_message, dir_tree, what):
+    """Let a suspicious result through, but count it and warn: its cause is not known, so it may be a defect."""
+    dir_tree.tolerated[what] += 1
+    logger.warning(f"Tolerated: {what}: {incoming_message['action']} of {incoming_message['target']} "
+                   f"(mount {incoming_message.get('mount_point')})")
+    return False
+
+
 def _same_incarnation(f, request, prefix=''):
     """True if the request was dispatched in f's current incarnation with no removal in flight, so its result
     describes the name as it is now."""
@@ -138,7 +146,11 @@ def _check_observed(logger, incoming_message, dir_tree, request):
     action = incoming_message['action']
     _, f = _lookup(dir_tree, request['target'])
     if f is not None and dir_tree.check_ino and request.get('moved_inos') and not dir_tree.name_cache_s \
-            and request.get('ns_quiet'):  # a cached lookup may be old; a removal in flight makes the name uncertain
+            and not request.get('ns_quiet'):  # a removal in flight makes the name uncertain
+        if seen['ino'] in request['moved_inos'] and seen['ino'] in f.moved_inos():
+            _tolerate(logger, incoming_message, dir_tree, 'renamed-away inode reached with a removal in flight')
+    elif f is not None and dir_tree.check_ino and request.get('moved_inos') and not dir_tree.name_cache_s:
+        # not with a lookup cache: a cached lookup may be old
         dir_tree.observed_checks['renamed away'] += 1
         what = (f"{action} of {request['target']} (mount {incoming_message.get('mount_point')}) reached inode "
                 f"{seen['ino']}, which was renamed away from that name before the {action} was sent")
@@ -649,7 +661,8 @@ BENIGN_ERRORS = {
 
 # Expected only when a delete/rename of the file, or a rename over it, raced the operation (RFC 1813: NFS3ERR_STALE
 # and NLM4_STALE_FH mean the file was removed). Otherwise the server invalidated a handle it should not have.
-# Some servers answer EIO instead of ESTALE for a handle a racing rename just invalidated (lab NFSv4.2 read).
+# EIO: NFSv4.2 reads whose byte-range lock the client lost ("NFS: <server>: lost 1 locks" in its kernel log); why it
+# was lost is not known.
 STALE_HANDLE_ERRORS = {errno.ESTALE, errno.EIO, error_codes.UNLOCK_FAILED}
 
 
@@ -697,6 +710,8 @@ def _check_enoent(logger, incoming_message, dir_tree, request):
                      f"which is on disk and was not deleted, renamed or renamed over. Invalidating")
         f.ondisk = False
         return True
+    if request.get('replace_failed') and f.ns_gen == request['ns_gen'] and not _handles_raced(dir_tree, request):
+        return _tolerate(logger, incoming_message, dir_tree, 'ENOENT after a failed rename over the name')
     logger.debug(f"Result verify OK: {request['target']} was not expected on disk")
     return False
 
@@ -733,7 +748,9 @@ def handle_failure(logger, incoming_message, dir_tree, request):
     if action == 'rename_exist' and not request.get('dst_exclusive'):
         _, f = _lookup(dir_tree, request['rename_dest'])
         if f is not None:
-            # the rename may have silly-renamed the destination away before failing (lab NFSv4.2 soak)
+            # Lab NFSv4.2: a delete after such a failure got ENOENT. Suspected, not shown: the client silly-renamed
+            # the destination away before the rename failed
+            f.replace_failed = f.replace_failed or f.ondisk is True
             f.ondisk, f.size_known = None, False
     if action in XATTR_ACTIONS and code == error_codes.UNSUPPORTED:
         dir_tree.xattrs_supported = False
@@ -752,12 +769,13 @@ def handle_failure(logger, incoming_message, dir_tree, request):
         return False
     if code in STALE_HANDLE_ERRORS:
         if _stale_handle_raced(dir_tree, request):
+            if code == errno.EIO:
+                return _tolerate(logger, incoming_message, dir_tree, 'EIO with a delete/rename racing')
             logger.debug(f"{action} of {request['target']} raced a delete/rename: {incoming_message['error_message']}")
             return False
         if code == errno.EIO and action == 'read' and not request.get('exclusive'):
             # Lab NFSv4.2: a read overlapping a concurrent write on a contended file came back EIO
-            logger.debug(f"{action} of {request['target']} overlapped another operation: {incoming_message['error_message']}")
-            return False
+            return _tolerate(logger, incoming_message, dir_tree, 'EIO on a contended read')
         logger.error(f"{incoming_message['error_message']} without a racing delete/rename: {action} {request['target']}")
         return generic_error_handler(logger, incoming_message)
     if code == errno.ENOENT and action != 'mkdir':

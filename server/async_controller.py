@@ -354,6 +354,7 @@ class Controller(object):
             f"link count {self._dir_tree.observed_checks['nlink']} (hard-linked "
             f"{self._dir_tree.observed_checks['shared nlink']}), against renamed-away inodes "
             f"{self._dir_tree.observed_checks['renamed away']}; "
+            f"tolerated with unknown cause: {dict(self._dir_tree.tolerated) or 'none'}; "
             f"{self._dir_tree.old_data_checked} reads of old data; {scrub['regions']} regions scrubbed "
             f"({scrub['with_data']} holding data, {scrub['stamps']} stamps); symlinks read {links['text']} times, "
             f"resolved to a file {links['file']}, a directory {links['dir']}, nothing (dangling) {links['dangling']}; "
