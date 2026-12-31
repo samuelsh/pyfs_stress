@@ -45,6 +45,8 @@ class DirTree(object):
         self.check_ino = True
         # False on SMB: CIFS synthesizes mode bits from the mount options, so they cannot be compared
         self.check_mode = True
+        # Flipped to False on the first UNSUPPORTED xattr error so unsupported mounts stop dispatching xattr ops
+        self.xattrs_supported = True
         self.root = Directory(self.file_names)
         self.root.ondisk = True
         self.active = []  # created on disk and not retired: these take file operations
@@ -153,7 +155,7 @@ class DirTree(object):
                 self._archive((d, f.name, f.expected_content()))
             if f.busy:  # a job on the inode may report through this name only, so its siblings would miss it
                 for s in f.siblings():
-                    s.verifiable, s.size_known = False, False
+                    s.verifiable, s.size_known, s.xattrs = False, False, None
                 if f.group is not None:  # the job may give the inode another tracked name
                     self.retired_links[f'{d.path}/{f.name}'] = f.group
             f.leave_group(still_linked=bool(f.ondisk))
@@ -411,6 +413,7 @@ class File(object):
         self.size_known = True  # size is exact: no failed or overlapping data mutation since it was last set
         self.ino = None  # inode seen by an exclusive operation; kept across renames
         self.mode = None  # permission bits an exclusive operation saw; kept across renames, per inode
+        self.xattrs = {}  # user.pyfs_* extended attributes set on this inode; None when unknown
         self.inode = None  # Inode last seen under this name with no delete/rename racing; hot files have one too
         self.leaving = None  # the Inode a dispatched delete/rename takes away
         self.moved_away = []  # Inodes renamed away from this name: nothing sent on it later may reach them
@@ -600,7 +603,8 @@ class File(object):
     def data_state(self):
         return {'write_id': self.write_id, 'chunk_size': self.data_pattern_len,
                 'hash': self.data_pattern_hash, 'offset': self.data_pattern_offset, 'size': self.size,
-                'size_known': self.size_known, 'ino': self.ino, 'mode': self.mode}
+                'size_known': self.size_known, 'ino': self.ino, 'mode': self.mode,
+                'xattrs': dict(self.xattrs) if self.xattrs is not None else None}
 
     def set_data_state(self, state):
         self.write_id = state['write_id']
@@ -611,6 +615,8 @@ class File(object):
         self.size_known = state['size_known']
         self.ino = state['ino']
         self.mode = state.get('mode')
+        xattrs = state.get('xattrs', {})
+        self.xattrs = dict(xattrs) if xattrs is not None else None
 
 
 class Inode(object):
@@ -648,4 +654,4 @@ class Link(object):
 
 
 EMPTY_DATA_STATE = {'write_id': 0, 'chunk_size': 0, 'hash': EMPTY_HASH, 'offset': 0, 'size': 0,
-                    'size_known': True, 'ino': None, 'mode': None}
+                    'size_known': True, 'ino': None, 'mode': None, 'xattrs': {}}

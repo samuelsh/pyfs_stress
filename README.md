@@ -22,7 +22,8 @@ any NFS or SMB server: it needs nothing on the server beyond the export.
 - NFS (v3, v4, v4.1) and SMB (1, 2, 3) mounts; each client can mount the export through a range of server
   addresses
 - Operations: `mkdir`, `rmdir`, `list`, `touch`, `stat`, `read`, `write`, `truncate`, `delete`, `rename`,
-  `rename` over an existing file, `rename_dir`, `symlink`, `readlink`, `link`, `chmod`
+  `rename` over an existing file, `rename_dir`, `symlink`, `readlink`, `link`, `chmod`,
+  `setxattr`, `getxattr`, `listxattr`, `removexattr`
 - Self-describing data: every 4 KB block is stamped with its run, write and offset, so misplaced, stale and
   torn blocks are detected and reported precisely
 - Checks of names, listings, inodes, sizes, modes and link counts across mounts
@@ -116,7 +117,7 @@ To mount through several server addresses (e.g. one per node of a scale-out clus
 | first argument | File server name or IP |
 | `-c`, `--clients` | Client hosts |
 | `-e`, `--export` | Export path (default `/`) |
-| `-m`, `--mtype` | `nfs3` (default), `nfs4`, `nfs4.1`, `smb1`, `smb2`, `smb3` |
+| `-m`, `--mtype` | `nfs3` (default), `nfs4`, `nfs4.1`, `nfs4.2`, `smb1`, `smb2`, `smb3` |
 | `--start_vip`, `--end_vip` | Range of server addresses to mount |
 | `--duration` | Stop after this many seconds (default: run until Ctrl+C) |
 | `--seed` | Seed for the controller's choices; logged at startup |

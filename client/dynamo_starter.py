@@ -44,7 +44,7 @@ def get_args():
     parser.add_argument('-e', '--export', type=str, help='NFS Export Name', default="/")
     parser.add_argument('-n', '--nodes', type=int, help='Number of active nodes', default=0)
     parser.add_argument('-d', '--domains', type=int, help='Number of fs domains', default=0)
-    parser.add_argument('-m', '--mtype', type=str, help='Mount Type', choices=['nfs3', 'nfs4', 'nfs4.1', 'smb1', 'smb2',
+    parser.add_argument('-m', '--mtype', type=str, help='Mount Type', choices=['nfs3', 'nfs4', 'nfs4.1', 'nfs4.2', 'smb1', 'smb2',
                                                                                'smb3'], default="nfs3")
     parser.add_argument('--start_vip', type=str, help="Start VIP address range")
     parser.add_argument('--end_vip', type=str, help="End VIP address range")

@@ -109,7 +109,7 @@ def test_directory_rename_file():
     f = d.get_file_by_name('original')
     f.ondisk = True
     state = {'write_id': 7, 'chunk_size': 4096, 'hash': 123, 'offset': 100, 'size': 4196, 'size_known': True,
-             'ino': 42, 'mode': 0o644}
+             'ino': 42, 'mode': 0o644, 'xattrs': {}}
     new_f = d.rename_file('original', 'renamed', state)
     assert new_f.name == 'renamed'
     assert new_f.data_state() == state

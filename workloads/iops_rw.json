@@ -14,11 +14,15 @@
         "rename_exist": 2,
         "rename_dir": 1,
         "rmdir": 1,
-        "write": 36,
+        "write": 32,
         "truncate": 5,
         "symlink": 1,
         "readlink": 2,
         "link": 1,
-        "chmod": 2
+        "chmod": 2,
+        "setxattr": 1,
+        "getxattr": 1,
+        "listxattr": 1,
+        "removexattr": 1
   }
 }

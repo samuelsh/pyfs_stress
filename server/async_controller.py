@@ -350,7 +350,7 @@ class Controller(object):
             f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified; "
             f"{self._dir_tree.listed_names_checked} listed names checked; inode checked "
             f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}, "
-            f"mode {self._dir_tree.observed_checks['mode']}, "
+            f"mode {self._dir_tree.observed_checks['mode']}, xattr {self._dir_tree.observed_checks['xattr']}, "
             f"link count {self._dir_tree.observed_checks['nlink']} (hard-linked "
             f"{self._dir_tree.observed_checks['shared nlink']}), against renamed-away inodes "
             f"{self._dir_tree.observed_checks['renamed away']}; "

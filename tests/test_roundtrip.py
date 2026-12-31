@@ -794,6 +794,38 @@ def test_touch_estale_without_removal_is_critical(tmp_path):
     assert harness.complete(touch, estale(harness.execute(touch))) is True
 
 
+def test_read_eio_racing_rename_is_benign(tmp_path):
+    """Lab NFSv4.2 soak: a read whose file was renamed while it ran came back EIO, not ESTALE."""
+    harness = Harness(str(tmp_path))
+    harness.run('mkdir')
+    harness.run('touch')
+    read = harness.dispatch('read')
+    read_msg = harness.execute(read)
+    rename = harness.dispatch('rename')
+    harness.complete(rename, harness.execute(rename))
+    read_msg.update(result='failed', error_code=errno.EIO, error_message='Input/output error')
+    assert harness.complete(read, read_msg) is False
+
+
+def test_read_eio_on_a_contended_file_is_benign_but_on_an_exclusive_one_is_critical(plain, monkeypatch):
+    """Lab NFSv4.2 soak: a read overlapping a concurrent write on a hot file came back EIO with no
+    delete/rename anywhere near it."""
+    name = file_names(plain)[0]
+    pin(plain, monkeypatch, name)
+    plain.run('write')  # learns inode, so the next read is exclusive
+    work = plain.dispatch('read')
+    assert work['data']['exclusive'] is True
+    msg = plain.execute(work)
+    msg.update(result='failed', error_code=errno.EIO, error_message='Input/output error')
+    assert plain.complete(work, msg) is True
+    plain.only_dir().get_file_by_name(name).contended = True
+    work = plain.dispatch('read')
+    assert work['data']['exclusive'] is False
+    msg = plain.execute(work)
+    msg.update(result='failed', error_code=errno.EIO, error_message='Input/output error')
+    assert plain.complete(work, msg) is False
+
+
 # --- NFS lookup cache ---------------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -961,6 +993,26 @@ def test_eio_on_lock_racing_a_delete_is_benign(h, monkeypatch):
     msg = h.execute(read)
     assert msg['result'] == 'failed' and msg['error_code'] == errno.ESTALE
     assert h.complete(read, msg) is False
+
+
+def test_a_failed_rename_over_leaves_a_hot_destination_of_unknown_existence(plain, monkeypatch):
+    """Lab NFSv4.2 soak: Linux silly-renamed the (open) destination away, the rename then failed, and the
+    next delete of the name got ENOENT although the model expected it on disk."""
+    src, dst = file_names(plain)[:2]
+    plain.only_dir().get_file_by_name(dst).contended = True
+    work = dispatch_rename_over(plain, monkeypatch, src, dst)
+    assert work['data']['dst_exclusive'] is False
+    msg = plain.execute(work)
+    dst_path = plain.path_of(work['data']['rename_dest'])
+    os.rename(dst_path, dst_path + '.silly')  # as a silly rename leaves the name: gone, the inode held open
+    pin(plain, monkeypatch, src)
+    src_delete = plain.dispatch('delete')  # moves the source's generation, so its ENOENT below is not judged
+    msg.update(result='failed', error_code=errno.ENOENT, error_message='No such file or directory')
+    assert plain.complete(work, msg) is False
+    assert plain.complete(src_delete, plain.execute(src_delete)) is False
+    pin(plain, monkeypatch, dst)
+    work, msg, critical = plain.run('delete')
+    assert msg['result'] == 'failed' and msg['error_code'] == errno.ENOENT and not critical
 
 
 def test_written_data_reaches_the_file_before_the_unlock(h, monkeypatch):
@@ -1805,6 +1857,27 @@ def test_an_operation_reaching_a_renamed_away_inode_is_detected(h, monkeypatch, 
     assert message['result'] == 'success' and h.complete(work, message) is True
 
 
+def test_a_write_dispatched_during_a_removal_may_reach_a_renamed_away_inode(h, monkeypatch):
+    """Lab NFSv4.2 soak: a write sent while a delete of the same contended file was in flight resolved its name
+    to an inode renamed away long before, through a stale resolution on its mount."""
+    [f] = h.only_dir().files_dict.values()
+    f.contended = True
+    pin(h, monkeypatch, f.name)
+    old_ino = h.run('write')[1]['data']['ino']
+    renamed, _, critical = h.run('rename')
+    assert not critical
+    old, new = h.path_of(renamed['data']['target']), h.path_of(posixpath.join(
+        posixpath.dirname(renamed['data']['target']), renamed['data']['rename_dest']))
+    delete = h.dispatch('delete')
+    write = h.dispatch('write')
+    assert write['data']['ns_quiet'] is False and old_ino in write['data']['moved_inos']
+    os.link(new, old)  # the name resolves to the old inode, as through a stale handle
+    write_msg = h.execute(write)
+    assert h.complete(delete, h.execute(delete)) is False
+    assert write_msg['data']['ino'] == old_ino
+    assert h.complete(write, write_msg) is False
+
+
 def test_a_renamed_away_inode_learned_later_is_detected(h, monkeypatch):
     """Lab (run 17): the rename was sent before any result had told the inode, and the bad read came before the first
     operation on the new name."""
@@ -1875,3 +1948,103 @@ def test_no_link_to_a_file_while_a_mutation_on_its_old_name_may_land(plain, monk
     assert request_action('link', logger, plain.dir_tree) is None
     plain.complete(late, message)
     assert request_action('link', logger, plain.dir_tree) is not None
+
+
+# --- xattrs --------------------------------------------------------------------------------------------------------
+
+def _fake_xattrs(monkeypatch):
+    """In-memory per-inode xattr store so xattr round-trip tests run on macOS as well as Linux."""
+    store = {}
+
+    def _ino(path):
+        return os.stat(path).st_ino
+
+    def setxattr(path, name, value):
+        store.setdefault(_ino(path), {})[name] = bytes(value)
+
+    def getxattr(path, name):
+        attrs = store.get(_ino(path), {})
+        if name not in attrs:
+            raise OSError(errno.ENODATA if hasattr(errno, 'ENODATA') else errno.ENOENT, 'no attr')
+        return attrs[name]
+
+    def listxattr(path):
+        return ['system.nfs4_acl'] + sorted(store.get(_ino(path), ()))
+
+    def removexattr(path, name):
+        attrs = store.get(_ino(path), {})
+        if name not in attrs:
+            raise OSError(errno.ENODATA if hasattr(errno, 'ENODATA') else errno.ENOENT, 'no attr')
+        del attrs[name]
+
+    monkeypatch.setattr(os, 'setxattr', setxattr, raising=False)
+    monkeypatch.setattr(os, 'getxattr', getxattr, raising=False)
+    monkeypatch.setattr(os, 'listxattr', listxattr, raising=False)
+    monkeypatch.setattr(os, 'removexattr', removexattr, raising=False)
+    return store
+
+
+def test_xattr_set_get_list_remove_roundtrip(plain, monkeypatch):
+    _fake_xattrs(monkeypatch)
+    name = file_names(plain)[0]
+    pin(plain, monkeypatch, name)
+    work, msg, critical = plain.run('setxattr')
+    assert msg['result'] == 'success' and not critical
+    attr, val = work['data']['attr'], work['data']['value']
+    f = plain.only_dir().get_file_by_name(name)
+    assert f.xattrs == {attr: val}
+    _, msg, critical = plain.run('getxattr')
+    assert msg['result'] == 'success' and msg['data']['value'] == val and not critical
+    _, msg, critical = plain.run('listxattr')
+    assert msg['result'] == 'success' and msg['data']['attrs'] == [attr] and not critical
+    _, msg, critical = plain.run('removexattr')
+    assert msg['result'] == 'success' and not critical and f.xattrs == {}
+    _, msg, critical = plain.run('listxattr')
+    assert msg['result'] == 'success' and msg['data']['attrs'] == [] and not critical
+    assert plain.dir_tree.observed_checks['xattr'] == 3
+
+
+def test_xattr_changes_propagate_across_hard_links(plain, monkeypatch):
+    _fake_xattrs(monkeypatch)
+    name = file_names(plain)[0]
+    pin(plain, monkeypatch, name)
+    work, msg, critical = plain.run('link')
+    assert msg['result'] == 'success' and not critical
+    sibling = posixpath.basename(work['data']['link_dest'])
+    work, msg, critical = plain.run('setxattr')
+    assert msg['result'] == 'success' and not critical
+    pin(plain, monkeypatch, sibling)
+    _, msg, critical = plain.run('getxattr')
+    assert msg['result'] == 'success' and msg['data']['value'] == work['data']['value'] and not critical
+    _, msg, critical = plain.run('removexattr')
+    assert msg['result'] == 'success' and not critical
+    pin(plain, monkeypatch, name)
+    _, msg, critical = plain.run('listxattr')
+    assert msg['result'] == 'success' and msg['data']['attrs'] == [] and not critical
+
+
+def test_xattr_mismatch_is_critical(plain, monkeypatch):
+    store = _fake_xattrs(monkeypatch)
+    name = file_names(plain)[0]
+    pin(plain, monkeypatch, name)
+    work, _, critical = plain.run('setxattr')
+    assert not critical
+    ino = os.stat(plain.path_of(work['data']['target'])).st_ino
+    store[ino][work['data']['attr']] = b'corrupted'
+    assert plain.run('getxattr')[2] is True
+    store[ino]['user.pyfs_extra'] = b'surprise'
+    assert plain.run('listxattr')[2] is True
+
+
+def test_unsupported_xattrs_are_benign_and_disable_further_xattr_requests(plain, monkeypatch):
+    def raise_enotsup(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+
+    monkeypatch.setattr(os, 'setxattr', raise_enotsup, raising=False)
+    name = file_names(plain)[0]
+    pin(plain, monkeypatch, name)
+    _, msg, critical = plain.run('setxattr')
+    assert msg['result'] == 'failed' and msg['error_code'] == error_codes.UNSUPPORTED and not critical
+    assert plain.dir_tree.xattrs_supported is False
+    for action in ('setxattr', 'getxattr', 'listxattr', 'removexattr'):
+        assert request_action(action, logger, plain.dir_tree) is None

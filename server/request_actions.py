@@ -40,6 +40,10 @@ def request_action(action, logger, dir_tree, **kwargs):
         "readlink": readlink_request,
         "link": link_request,
         "chmod": chmod_request,
+        "setxattr": setxattr_request,
+        "getxattr": getxattr_request,
+        "listxattr": listxattr_request,
+        "removexattr": removexattr_request,
     }[action](logger, dir_tree, **kwargs)
 
 
@@ -415,6 +419,69 @@ def chmod_request(logger, dir_tree, **kwargs):
     choices = [m for m in CHMOD_MODES if m != f.mode]
     data['target'] = f'{d.path}/{f.name}'
     data['new_mode'] = random.choice(choices)
+    return data
+
+
+XATTR_NAMES = tuple(f'user.pyfs_{i}' for i in range(4))
+
+
+def _pick_xattr_file(dir_tree):
+    """(directory, file) for an xattr operation on an idle exclusive file, or (None, None)."""
+    if not dir_tree.xattrs_supported:
+        return None, None
+    d = dir_tree.get_random_dir()
+    if d is None:
+        return None, None
+    f = d.get_random_file()
+    if f is None or f.contended or f.ondisk is not True or not f.ns_quiet or dir_tree.unsure_name(f):
+        return None, None
+    return d, f
+
+
+def setxattr_request(logger, dir_tree, **kwargs):
+    d, f = _pick_xattr_file(dir_tree)
+    if f is None:
+        return None
+    data = {}
+    _expect_file(data, f)
+    data['target'] = f'{d.path}/{f.name}'
+    data['attr'] = random.choice(XATTR_NAMES)
+    data['value'] = f'{random.getrandbits(64):016x}'
+    return data
+
+
+def getxattr_request(logger, dir_tree, **kwargs):
+    d, f = _pick_xattr_file(dir_tree)
+    if f is None or not f.xattrs:
+        return None
+    attr = random.choice(list(f.xattrs))
+    data = {}
+    _expect_file(data, f)
+    data['target'] = f'{d.path}/{f.name}'
+    data['attr'] = attr
+    data['expect_value'] = f.xattrs[attr]
+    return data
+
+
+def listxattr_request(logger, dir_tree, **kwargs):
+    d, f = _pick_xattr_file(dir_tree)
+    if f is None or f.xattrs is None:
+        return None
+    data = {}
+    _expect_file(data, f)
+    data['target'] = f'{d.path}/{f.name}'
+    data['expect_attrs'] = sorted(f.xattrs)
+    return data
+
+
+def removexattr_request(logger, dir_tree, **kwargs):
+    d, f = _pick_xattr_file(dir_tree)
+    if f is None or not f.xattrs:
+        return None
+    data = {}
+    _expect_file(data, f)
+    data['target'] = f'{d.path}/{f.name}'
+    data['attr'] = random.choice(list(f.xattrs))
     return data
 
 

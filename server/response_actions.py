@@ -137,7 +137,8 @@ def _check_observed(logger, incoming_message, dir_tree, request):
         return False
     action = incoming_message['action']
     _, f = _lookup(dir_tree, request['target'])
-    if f is not None and dir_tree.check_ino and request.get('moved_inos') and not dir_tree.name_cache_s:  # a cached lookup may be old
+    if f is not None and dir_tree.check_ino and request.get('moved_inos') and not dir_tree.name_cache_s \
+            and request.get('ns_quiet'):  # a cached lookup may be old; a removal in flight makes the name uncertain
         dir_tree.observed_checks['renamed away'] += 1
         what = (f"{action} of {request['target']} (mount {incoming_message.get('mount_point')}) reached inode "
                 f"{seen['ino']}, which was renamed away from that name before the {action} was sent")
@@ -406,8 +407,8 @@ def rename_success(logger, incoming_message, dir_tree, request):
         new_file.renamed_from = rfile
     if dir_tree.name_cache_s:
         rfile.renamed_to = new_file
-    if rfile.contended:  # overlapping results may have settled its inode, size and mode wrongly
-        new_file.ino, new_file.mode, new_file.size_known = None, None, False
+    if rfile.contended:  # overlapping results may have settled its inode, size, mode and xattrs wrongly
+        new_file.ino, new_file.mode, new_file.size_known, new_file.xattrs = None, None, False, None
     logger.debug(f"File {request['target']} is renamed to {new_file.name}")
     return False
 
@@ -437,11 +438,11 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
         src_file.renamed_to = dst_file
     if not _same_incarnation(dst_file, request, prefix='dst_'):
         dst_file.end_write(False)
-        dst_file.ino, dst_file.mode, dst_file.size_known = None, None, False
+        dst_file.ino, dst_file.mode, dst_file.size_known, dst_file.xattrs = None, None, False, None
         return False
     dst_file.set_data_state(request['src_state'])
     if src_file is None or src_file.contended:
-        dst_file.ino, dst_file.mode, dst_file.size_known = None, None, False
+        dst_file.ino, dst_file.mode, dst_file.size_known, dst_file.xattrs = None, None, False, None
     dst_file.ondisk = True
     dst_file.end_write(src_ok)
     logger.debug(f"File {request['rename_source']} is moved over {request['rename_dest']}")
@@ -514,6 +515,21 @@ def link_success(logger, incoming_message, dir_tree, request):
     return False
 
 
+def _apply_to_inode(dir_tree, request, update):
+    """Apply `update(f)` to the request's target file if still in the same incarnation, or fall back to every
+    tracked file of the expected inode (anchored by dispatch generation) if the name no longer resolves."""
+    _, f = _lookup(dir_tree, request['target'])
+    if f is not None and _same_incarnation(f, request):
+        update(f)
+    elif request.get('expect_ino') is not None:
+        tracked = dir_tree.files_by_inode(request['expect_ino'])
+        if any(t.ns_gen == request.get('ns_gen') for t in tracked):
+            for t in tracked:
+                update(t)
+                for sibling in t.siblings():
+                    update(sibling)
+
+
 def chmod_success(logger, incoming_message, dir_tree, request):
     got = incoming_message['data']['mode']
     critical = False
@@ -521,21 +537,55 @@ def chmod_success(logger, incoming_message, dir_tree, request):
         logger.error(f"chmod of {request['target']} (mount {incoming_message.get('mount_point')}) set mode "
                      f"{got:04o}, expected {request['new_mode']:04o}")
         critical = True
-    _, f = _lookup(dir_tree, request['target'])
-    if f is not None and _same_incarnation(f, request):
-        f.mode = got
-    elif request.get('expect_ino') is not None:
-        # The name no longer resolves to the file (its directory moved, or the name's tracking entry was
-        # replaced), but the inode may still be tracked under its other names: the mode is the inode's.
-        # A tracked file in the dispatch's generation anchors the inode's identity; its other names have
-        # generations of their own, so they follow without the generation check.
-        tracked = dir_tree.files_by_inode(request['expect_ino'])
-        if any(t.ns_gen == request.get('ns_gen') for t in tracked):
-            for t in tracked:
-                t.mode = got
-                for sibling in t.siblings():
-                    sibling.mode = got
+    _apply_to_inode(dir_tree, request, lambda f: setattr(f, 'mode', got))
     return critical
+
+
+def _set_xattr_on(f, attr, value):
+    if f.xattrs is None:
+        f.xattrs = {}
+    f.xattrs[attr] = value
+
+
+def _remove_xattr_on(f, attr):
+    if f.xattrs is not None:
+        f.xattrs.pop(attr, None)
+
+
+def setxattr_success(logger, incoming_message, dir_tree, request):
+    attr, value = request['attr'], request['value']
+    _apply_to_inode(dir_tree, request, lambda f: _set_xattr_on(f, attr, value))
+    return False
+
+
+def removexattr_success(logger, incoming_message, dir_tree, request):
+    attr = request['attr']
+    _apply_to_inode(dir_tree, request, lambda f: _remove_xattr_on(f, attr))
+    return False
+
+
+def getxattr_success(logger, incoming_message, dir_tree, request):
+    if not request.get('exclusive'):
+        return False
+    dir_tree.observed_checks['xattr'] += 1
+    got = incoming_message['data']['value']
+    if got != request['expect_value']:
+        logger.error(f"getxattr {request['attr']} of {request['target']} "
+                     f"(mount {incoming_message.get('mount_point')}) saw {got!r}, expected {request['expect_value']!r}")
+        return True
+    return False
+
+
+def listxattr_success(logger, incoming_message, dir_tree, request):
+    if not request.get('exclusive'):
+        return False
+    dir_tree.observed_checks['xattr'] += 1
+    got = incoming_message['data']['attrs']
+    if got != request['expect_attrs']:
+        logger.error(f"listxattr of {request['target']} (mount {incoming_message.get('mount_point')}) saw {got}, "
+                     f"expected {request['expect_attrs']}")
+        return True
+    return False
 
 
 def rmdir_success(logger, incoming_message, dir_tree, request):
@@ -566,7 +616,13 @@ SUCCESS_HANDLERS = {
     'readlink': readlink_success,
     'link': link_success,
     'chmod': chmod_success,
+    'setxattr': setxattr_success,
+    'getxattr': getxattr_success,
+    'listxattr': listxattr_success,
+    'removexattr': removexattr_success,
 }
+
+XATTR_ACTIONS = ('setxattr', 'getxattr', 'listxattr', 'removexattr')
 
 BENIGN_ERRORS = {
     'mkdir':        {error_codes.NO_TARGET, errno.EEXIST},
@@ -585,11 +641,16 @@ BENIGN_ERRORS = {
     'readlink':     set(),
     'link':         set(),
     'chmod':        {error_codes.NO_TARGET},
+    'setxattr':     {error_codes.NO_TARGET, error_codes.UNSUPPORTED},
+    'getxattr':     {error_codes.NO_TARGET, error_codes.UNSUPPORTED},
+    'listxattr':    {error_codes.NO_TARGET, error_codes.UNSUPPORTED},
+    'removexattr':  {error_codes.NO_TARGET, error_codes.UNSUPPORTED},
 }
 
 # Expected only when a delete/rename of the file, or a rename over it, raced the operation (RFC 1813: NFS3ERR_STALE
 # and NLM4_STALE_FH mean the file was removed). Otherwise the server invalidated a handle it should not have.
-STALE_HANDLE_ERRORS = {errno.ESTALE, error_codes.UNLOCK_FAILED}
+# Some servers answer EIO instead of ESTALE for a handle a racing rename just invalidated (lab NFSv4.2 read).
+STALE_HANDLE_ERRORS = {errno.ESTALE, errno.EIO, error_codes.UNLOCK_FAILED}
 
 
 def _settle_failed_mutation(action, dir_tree, request):
@@ -669,6 +730,14 @@ def handle_failure(logger, incoming_message, dir_tree, request):
         if f is not None and not f.ondisk:
             f.ondisk, f.size_known = None, False  # it may have created the file before failing
             f.name_changed_at = dirtree.clock()
+    if action == 'rename_exist' and not request.get('dst_exclusive'):
+        _, f = _lookup(dir_tree, request['rename_dest'])
+        if f is not None:
+            # the rename may have silly-renamed the destination away before failing (lab NFSv4.2 soak)
+            f.ondisk, f.size_known = None, False
+    if action in XATTR_ACTIONS and code == error_codes.UNSUPPORTED:
+        dir_tree.xattrs_supported = False
+        return False
     if code in BENIGN_ERRORS.get(action, set()):
         return False
     # Linux NFS clients refuse to replace a target they are already silly-renaming (tools/rename_atomicity.py --hold);
@@ -685,7 +754,11 @@ def handle_failure(logger, incoming_message, dir_tree, request):
         if _stale_handle_raced(dir_tree, request):
             logger.debug(f"{action} of {request['target']} raced a delete/rename: {incoming_message['error_message']}")
             return False
-        logger.error(f"Stale file handle without a racing delete/rename: {action} {request['target']}")
+        if code == errno.EIO and action == 'read' and not request.get('exclusive'):
+            # Lab NFSv4.2: a read overlapping a concurrent write on a contended file came back EIO
+            logger.debug(f"{action} of {request['target']} overlapped another operation: {incoming_message['error_message']}")
+            return False
+        logger.error(f"{incoming_message['error_message']} without a racing delete/rename: {action} {request['target']}")
         return generic_error_handler(logger, incoming_message)
     if code == errno.ENOENT and action != 'mkdir':
         return _check_enoent(logger, incoming_message, dir_tree, request)

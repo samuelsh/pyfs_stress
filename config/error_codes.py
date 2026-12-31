@@ -15,3 +15,4 @@ DIR_NOTONDISK_OK = 0x107
 FILE_NOTONDISK_OK = 0x108
 LOCK_CONTENTION = 0x109  # Non-blocking byte-range lock is held by another process
 UNLOCK_FAILED = 0x10A  # Lock server did not grant an unlock (Linux turns NLM4_STALE_FH into ENOLCK)
+UNSUPPORTED = 0x10B  # Operation not supported by the client OS, mount, or server (e.g. xattrs on NFSv3/SMB)

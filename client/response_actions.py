@@ -192,6 +192,10 @@ def response_action(action, mount_point, incoming_data, **kwargs):
         "readlink": readlink,
         "link": link,
         "chmod": chmod,
+        "setxattr": setxattr,
+        "getxattr": getxattr,
+        "listxattr": listxattr,
+        "removexattr": removexattr,
     }[action](mount_point, incoming_data, **kwargs)
 
 
@@ -366,6 +370,45 @@ def chmod(mount_point, incoming_data, **kwargs):
     os.chmod(path, incoming_data['new_mode'])
     # no 'ino': the controller judges the mode itself, not as an observation of the old state
     return {'mode': S_IMODE(os.stat(path).st_mode)}
+
+
+XATTR_PREFIX = 'user.pyfs_'
+
+
+def _xattr_call(fn):
+    """Run an os.*xattr call, turning missing OS/mount/server support into UNSUPPORTED."""
+    if not hasattr(os, 'setxattr'):
+        raise DynamoException(error_codes.UNSUPPORTED, "Extended attributes are not supported")
+    try:
+        return fn()
+    except OSError as e:
+        if e.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+            raise DynamoException(error_codes.UNSUPPORTED, "Extended attributes are not supported")
+        raise
+
+
+def setxattr(mount_point, incoming_data, **kwargs):
+    path = mount_point + incoming_data['target']
+    _xattr_call(lambda: os.setxattr(path, incoming_data['attr'], incoming_data['value'].encode('ascii')))
+    return {}
+
+
+def getxattr(mount_point, incoming_data, **kwargs):
+    path = mount_point + incoming_data['target']
+    raw = _xattr_call(lambda: os.getxattr(path, incoming_data['attr']))
+    return {'value': raw.decode('ascii', errors='replace')}
+
+
+def listxattr(mount_point, incoming_data, **kwargs):
+    path = mount_point + incoming_data['target']
+    names = _xattr_call(lambda: os.listxattr(path))
+    return {'attrs': sorted(n for n in names if n.startswith(XATTR_PREFIX))}
+
+
+def removexattr(mount_point, incoming_data, **kwargs):
+    path = mount_point + incoming_data['target']
+    _xattr_call(lambda: os.removexattr(path, incoming_data['attr']))
+    return {}
 
 
 def link(mount_point, incoming_data, **kwargs):

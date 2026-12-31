@@ -7,7 +7,7 @@
        "mkdir": 5,
         "list": 3,
         "delete": 10,
-        "touch": 25,
+        "touch": 21,
         "stat": 18,
         "read": 0,
         "rename": 10,
@@ -19,6 +19,10 @@
         "symlink": 2,
         "readlink": 3,
         "link": 2,
-        "chmod": 5
+        "chmod": 5,
+        "setxattr": 1,
+        "getxattr": 1,
+        "listxattr": 1,
+        "removexattr": 1
   }
 }
