@@ -19,7 +19,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M8 Full checks, several hosts, NFSv4.1 | Done |
 | M9 SMB | Done for SMB3 |
 | M10 Data through symlinks | Done |
-| M11 `chmod`/`chown` | Open |
+| M11 `chmod` | Done |
 | M12 xattrs | Open |
 
 ---
@@ -939,13 +939,25 @@ suspect.
   - [x] Both client VMs, SMB3, 1 h `--strict` (Dec 31, seed 7): 3,995,506
         operations, 0 critical errors; through symlinks: 42,766 reads,
         90,542 writes, 11,825 truncates; `--verify` read all 101,512 files.
-- [ ] **M11 `chmod`.** Expected permission bits per file, checked by
+- [x] **M11 `chmod`.** Expected permission bits per file, checked by
       `read`/`write`/`truncate` on other mounts. SMB runs the operation but
       does not compare modes: the CIFS client synthesizes them.
       Exit: 1 h `--strict` on NFSv3 and on SMB3, 0 critical errors, non-zero
       mode checks on NFS, clean `--verify`.
       `chown` is deferred: the clients run as one non-root user, so a real
       ownership change cannot be exercised or verified.
+  - [x] Both client VMs, NFSv3, 1 h `--strict` (Dec 31, seed 7): 2,738,361
+        operations, 0 critical errors; mode checked 761,268 times;
+        `--verify` read all 101,769 files.
+  - [x] Both client VMs, SMB3, 1 h `--strict` (Dec 31, seed 7): 4,115,032
+        operations, 0 critical errors; modes not compared (see above);
+        `--verify` read all 101,976 files.
+  - Two model bugs the soaks caught, both about a mode change reaching the
+    file's other names: renaming a contended file must discard the copied
+    mode (the destination's mode is then unknown), and a `chmod` result
+    whose name no longer resolves (the name's tracking entry was replaced,
+    and dropping the replaced file deleted its successor's entry) now
+    falls back to the tracked files of the expected inode.
 - [ ] **M12 xattrs.** Set, get, list and remove, skipped where the client or
       server does not support them.
 
