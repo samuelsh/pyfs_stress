@@ -39,6 +39,7 @@ def request_action(action, logger, dir_tree, **kwargs):
         "symlink": symlink_request,
         "readlink": readlink_request,
         "link": link_request,
+        "chmod": chmod_request,
     }[action](logger, dir_tree, **kwargs)
 
 
@@ -71,6 +72,7 @@ def _expect_file(data, f, removes=False, unsure=False):
     data['expect_ino'] = f.ino if data['exclusive'] else None
     data['expect_size'] = f.size if data['exclusive'] and f.size_known else None
     data['expect_nlink'] = f.expected_nlink() if data['exclusive'] else None
+    data['expect_mode'] = f.mode if data['exclusive'] else None
     # Renamed away before this request was sent; also checked on hot files and on names expected to be gone
     data['moved_inos'] = f.moved_inos()
     if removes:
@@ -390,6 +392,29 @@ def link_request(logger, dir_tree, **kwargs):
     new = dst_dir.new_file(shell_utils.StringUtils.get_random_string_nospec(64))
     data['target'] = f'{src_dir.path}/{f.name}'
     data['link_dest'] = f'{dst_dir.path}/{new.name}'
+    return data
+
+
+# Modes a chmod may set: the owner keeps read+write, so later operations still open the file. Group/other
+# bits vary; setuid/setgid/sticky are left out (a non-root owner cannot set them all, writes clear some)
+CHMOD_MODES = [0o600, 0o602, 0o640, 0o644, 0o660, 0o664, 0o666, 0o700, 0o720, 0o740, 0o744, 0o755, 0o760,
+               0o770, 0o777]
+
+
+def chmod_request(logger, dir_tree, **kwargs):
+    """Set the mode of an idle exclusive file that exists. A name changed within the cache window is not
+    touched: through a stale lookup the chmod would land on the inode the name used to have."""
+    d = dir_tree.get_random_dir()
+    if d is None:
+        return None
+    f = d.get_random_file()
+    if f is None or f.contended or f.ondisk is not True or not f.ns_quiet or dir_tree.unsure_name(f):
+        return None
+    data = {}
+    _expect_file(data, f)
+    choices = [m for m in CHMOD_MODES if m != f.mode]
+    data['target'] = f'{d.path}/{f.name}'
+    data['new_mode'] = random.choice(choices)
     return data
 
 

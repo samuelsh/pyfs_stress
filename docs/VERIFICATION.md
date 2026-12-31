@@ -60,6 +60,13 @@ critical. Data written through a link is thus verified by name and the reverse. 
 the mount of the client that created it, which may differ from the mount the operation started on. The summary
 counts these operations ("through symlinks").
 
+`chmod` sets a tracked file's permission bits (the owner keeps read+write, so later operations still open it).
+The mode it set must be the mode the client then sees, and `read`, `write` and `truncate` on an exclusive file
+must see the mode earlier operations established, on any mount; the mode follows renames and is shared by hard
+links, and a recreated name's mode is learned again. A bare `stat` is not judged on mode or size: it may see
+attributes cached for up to `acregmax`. On SMB the mode bits are not compared, because the CIFS client
+synthesizes them from the mount options; `chmod` still runs.
+
 `link` adds a hard link, a new name for a tracked file, possibly in another directory. An operation on one
 name holds every name of the inode, and its result updates what all of them expect, so data written through
 one name is verified through the others. `read`, `write` and `truncate` also check the link count. Deletes,

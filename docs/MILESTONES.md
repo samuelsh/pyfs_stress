@@ -939,8 +939,13 @@ suspect.
   - [x] Both client VMs, SMB3, 1 h `--strict` (Dec 31, seed 7): 3,995,506
         operations, 0 critical errors; through symlinks: 42,766 reads,
         90,542 writes, 11,825 truncates; `--verify` read all 101,512 files.
-- [ ] **M11 `chmod`/`chown`.** Expected mode and owner per file, checked by
-      operations on other mounts. NFS first: SMB mounts force `uid`/`gid`.
+- [ ] **M11 `chmod`.** Expected permission bits per file, checked by
+      `read`/`write`/`truncate` on other mounts. SMB runs the operation but
+      does not compare modes: the CIFS client synthesizes them.
+      Exit: 1 h `--strict` on NFSv3 and on SMB3, 0 critical errors, non-zero
+      mode checks on NFS, clean `--verify`.
+      `chown` is deferred: the clients run as one non-root user, so a real
+      ownership change cannot be exercised or verified.
 - [ ] **M12 xattrs.** Set, get, list and remove, skipped where the client or
       server does not support them.
 

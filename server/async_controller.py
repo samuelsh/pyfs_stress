@@ -106,6 +106,7 @@ class Controller(object):
             dir_tree.contended_op_ratio = test_config.get('contended_op_ratio', dir_tree.contended_op_ratio)
             dir_tree.name_cache_s = test_config.get('name_cache_s', 0)
             dir_tree.check_ino = test_config.get('check_ino', True)
+            dir_tree.check_mode = test_config.get('check_mode', True)
             self.job_deadline = test_config.get('job_deadline_s', JOB_DEADLINE_S)
             self._clock = time.monotonic
             self._next_deadline_check = 0
@@ -349,6 +350,7 @@ class Controller(object):
             f"{checks['verified_empty']} verified empty, {checks['skipped']} not verified; "
             f"{self._dir_tree.listed_names_checked} listed names checked; inode checked "
             f"{self._dir_tree.observed_checks['inode']} times, size {self._dir_tree.observed_checks['size']}, "
+            f"mode {self._dir_tree.observed_checks['mode']}, "
             f"link count {self._dir_tree.observed_checks['nlink']} (hard-linked "
             f"{self._dir_tree.observed_checks['shared nlink']}), against renamed-away inodes "
             f"{self._dir_tree.observed_checks['renamed away']}; "

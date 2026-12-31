@@ -9,6 +9,7 @@ import os
 import posixpath
 import random
 import shutil
+from stat import S_IMODE
 import subprocess
 import sys
 import threading
@@ -1444,6 +1445,141 @@ def test_data_operations_through_a_symlink_need_an_idle_existing_file(plain, mon
         assert 'via' not in plain.dispatch('read')['data'], attr
         setattr(f, attr, before)
     assert 'via' in plain.dispatch('read')['data']
+
+
+# --- chmod ---------------------------------------------------------------------------------------------------------
+
+
+def test_chmod_sets_the_mode_and_later_operations_see_it(plain, monkeypatch):
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')  # learns the mode created by touch
+    f = plain.only_dir().get_file_by_name(file_names(plain)[0])
+    assert f.mode is not None
+    work, msg, critical = plain.run('chmod')
+    assert msg['result'] == 'success' and not critical
+    assert f.mode == work['data']['new_mode'] and f.mode != 0  # adopted from the chmod result
+    assert S_IMODE(os.stat(plain.path_of(work['data']['target'])).st_mode) == f.mode
+    work, _, critical = plain.run('read')
+    assert work['data']['expect_mode'] == f.mode and not critical
+
+
+def test_the_mode_follows_a_rename(plain, monkeypatch):
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    plain.run('chmod')
+    mode = plain.only_dir().get_file_by_name(file_names(plain)[0]).mode
+    work, _, _ = plain.run('rename')
+    f = plain.only_dir().get_file_by_name(work['data']['rename_dest'])
+    assert f.mode == mode
+    pin(plain, monkeypatch, f.name)
+    work, _, critical = plain.run('read')
+    assert work['data']['expect_mode'] == mode and not critical
+
+
+def test_a_renamed_hot_files_mode_is_not_trusted(plain, monkeypatch):
+    # A contended source's overlapping results may have settled its mode wrongly, so the destination's mode is
+    # unknown (like its inode and size) until an operation sees it: a lab soak attributed 0o755 to an inode
+    # that had 0o644, because only the inode was cleared on the rename
+    pin(plain, monkeypatch, file_names(plain)[0])
+    f = plain.only_dir().get_file_by_name(file_names(plain)[0])
+    plain.run('write')  # learns inode and mode while exclusive
+    assert f.mode is not None and f.ino is not None
+    f.contended = True  # as a hot file: overlapping results may have settled its state wrongly
+    work, _, critical = plain.run('rename')
+    dest = plain.only_dir().get_file_by_name(work['data']['rename_dest'])
+    assert dest.ino is None and dest.mode is None and not critical
+    pin(plain, monkeypatch, dest.name)
+    work, _, critical = plain.run('read')
+    assert work['data']['expect_mode'] is None and not critical
+
+
+def test_chmod_through_a_hard_link_in_another_directory_is_seen_through_the_first_name(nested, monkeypatch):
+    # Lab soak: a chmod on a hard link's other name (in another directory) changed the shared inode's mode,
+    # but the first name still expected the old one
+    parent, child = nested.parent, nested.child
+    nested.pick['dir'] = child
+    nested.run('touch')
+    [src] = child._files
+    monkeypatch.setattr(child, 'get_random_file', lambda: child.get_file_by_name(src.name))
+    nested.run('write')  # learns inode and mode
+    picks = iter([child, parent])
+    monkeypatch.setattr(nested.dir_tree, 'get_random_dir', lambda: next(picks))
+    work, msg, critical = nested.run('link')
+    assert msg['result'] == 'success' and not critical
+    sibling = parent.get_file_by_name(posixpath.basename(work['data']['link_dest']))
+    assert sibling is not None and sibling.group is src.group
+    monkeypatch.undo()
+    nested.pick['dir'] = parent
+    monkeypatch.setattr(parent, 'get_random_file', lambda: parent.get_file_by_name(sibling.name))
+    work, msg, critical = nested.run('chmod')
+    assert msg['result'] == 'success' and not critical
+    assert src.mode == work['data']['new_mode'], "the mode change must reach the other name"
+    nested.pick['dir'] = child
+    monkeypatch.setattr(child, 'get_random_file', lambda: child.get_file_by_name(src.name))
+    work, _, critical = nested.run('read')
+    assert work['data']['expect_mode'] == src.mode and not critical
+
+
+def test_a_chmod_whose_name_no_longer_resolves_still_reaches_the_other_names(plain, monkeypatch):
+    # Lab soak: the chmod result's name lookup missed (the name's tracking entry was lost), so the other
+    # name kept expecting the old mode and the next operation on it reported a spurious mode mismatch
+    name = file_names(plain)[0]
+    pin(plain, monkeypatch, name)
+    plain.run('write')  # learns inode and mode
+    d = plain.only_dir()
+    f = d.get_file_by_name(name)
+    work, msg, critical = plain.run('link')
+    assert msg['result'] == 'success' and not critical
+    sibling = d.get_file_by_name(posixpath.basename(work['data']['link_dest']))
+    pin(plain, monkeypatch, sibling.name)
+    work = plain.dispatch('chmod')
+    message = plain.execute(work)
+    del d.files_dict[dirtree.name_hash(sibling.name)]  # the name stopped resolving, as in the lab
+    assert plain.complete(work, message) is False
+    assert sibling.mode == f.mode == work['data']['new_mode']
+    pin(plain, monkeypatch, name)
+    work, _, critical = plain.run('read')
+    assert work['data']['expect_mode'] == f.mode and not critical
+
+
+def test_a_mode_changed_behind_the_controllers_back_is_detected(plain, monkeypatch):
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    f = plain.only_dir().get_file_by_name(file_names(plain)[0])
+    os.chmod(plain.path_of(f'{plain.only_dir().path}/{f.name}'), 0o777 if f.mode != 0o777 else 0o600)
+    assert plain.run('read')[2] is True
+
+
+def test_a_chmod_reporting_another_mode_is_detected(plain, monkeypatch):
+    pin(plain, monkeypatch, file_names(plain)[0])
+    work = plain.dispatch('chmod')
+    msg = plain.execute(work)
+    msg['data']['mode'] = 0o777 if work['data']['new_mode'] != 0o777 else 0o600
+    assert plain.complete(work, msg) is True
+
+
+def test_modes_are_not_checked_when_check_mode_is_off(plain, monkeypatch):
+    # SMB: the CIFS client synthesizes the mode bits it reports, so they cannot be compared
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    plain.dir_tree.check_mode = False
+    work = plain.dispatch('chmod')
+    msg = plain.execute(work)
+    msg['data']['mode'] ^= 0o777
+    assert plain.complete(work, msg) is False
+    work = plain.dispatch('read')
+    msg = plain.execute(work)
+    msg['data']['mode'] ^= 0o777
+    assert plain.complete(work, msg) is False
+
+
+def test_chmod_of_a_missing_file_is_critical(plain, monkeypatch):
+    pin(plain, monkeypatch, file_names(plain)[0])
+    plain.run('write')
+    work = plain.dispatch('chmod')
+    os.remove(plain.path_of(work['data']['target']))
+    msg = plain.execute(work)
+    assert msg['error_code'] == errno.ENOENT and plain.complete(work, msg) is True
 
 
 # --- hard links ---------------------------------------------------------------------------------------------------

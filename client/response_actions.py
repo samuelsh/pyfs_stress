@@ -5,7 +5,7 @@ import errno
 import fcntl
 import struct
 import sys
-from stat import S_ISDIR
+from stat import S_IMODE, S_ISDIR
 from timeit import default_timer as timer
 
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
@@ -191,6 +191,7 @@ def response_action(action, mount_point, incoming_data, **kwargs):
         "symlink": symlink,
         "readlink": readlink,
         "link": link,
+        "chmod": chmod,
     }[action](mount_point, incoming_data, **kwargs)
 
 
@@ -228,8 +229,8 @@ def touch(mount_point, incoming_data, **kwargs):
 
 
 def observed(st):
-    """Inode, size and link count the client saw, checked by the controller."""
-    return {'ino': st.st_ino, 'seen_size': st.st_size, 'nlink': st.st_nlink}
+    """Inode, size, link count and permission bits the client saw, checked by the controller."""
+    return {'ino': st.st_ino, 'seen_size': st.st_size, 'nlink': st.st_nlink, 'mode': S_IMODE(st.st_mode)}
 
 
 def stat(mount_point, incoming_data, **kwargs):
@@ -358,6 +359,13 @@ def readlink(mount_point, incoming_data, **kwargs):
     except OSError as e:
         outgoing_data['follow_errno'] = e.errno
     return outgoing_data
+
+
+def chmod(mount_point, incoming_data, **kwargs):
+    path = mount_point + incoming_data['target']
+    os.chmod(path, incoming_data['new_mode'])
+    # no 'ino': the controller judges the mode itself, not as an observation of the old state
+    return {'mode': S_IMODE(os.stat(path).st_mode)}
 
 
 def link(mount_point, incoming_data, **kwargs):

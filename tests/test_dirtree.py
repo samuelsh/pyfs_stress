@@ -109,7 +109,7 @@ def test_directory_rename_file():
     f = d.get_file_by_name('original')
     f.ondisk = True
     state = {'write_id': 7, 'chunk_size': 4096, 'hash': 123, 'offset': 100, 'size': 4196, 'size_known': True,
-             'ino': 42}
+             'ino': 42, 'mode': 0o644}
     new_f = d.rename_file('original', 'renamed', state)
     assert new_f.name == 'renamed'
     assert new_f.data_state() == state
@@ -209,4 +209,22 @@ def test_repeated_name_replaces_tracked_file():
     d.touch()
     assert len(d.files_dict) == len(d._files) == 2
     assert d.get_file_by_name('same') in d._files
+
+
+def test_dropping_a_replaced_file_keeps_the_new_files_name_entry():
+    # Lab soak: dropping the replaced file deleted the new file's name entry, so results for the name
+    # (a chmod among them) could no longer resolve to a tracked file
+    d = Directory(iter(['same']))
+    old = d.new_file('same')
+    new = d.new_file('same')
+    d._drop(old)
+    assert d.get_file_by_name('same') is new
+
+
+def test_a_replaced_file_leaves_the_hot_list():
+    d = Directory(iter(['same', 'same']), contended_op_ratio=1)
+    d.touch()
+    [old] = d.files_dict.values()
+    d.touch()
+    assert old not in d.hot
 

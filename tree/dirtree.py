@@ -43,6 +43,8 @@ class DirTree(object):
         # False on SMB mounts with noserverino: inode numbers are invented per mount, so neither the number nor
         # the link count of a file can be compared with what another mount saw
         self.check_ino = True
+        # False on SMB: CIFS synthesizes mode bits from the mount options, so they cannot be compared
+        self.check_mode = True
         self.root = Directory(self.file_names)
         self.root.ondisk = True
         self.active = []  # created on disk and not retired: these take file operations
@@ -118,6 +120,10 @@ class DirTree(object):
     def activate(self, d):
         d.ondisk = True
         self.active.append(d)
+
+    def files_by_inode(self, ino):
+        """Every tracked file currently believed to be inode `ino`, across the active directories."""
+        return [f for d in self.active for f in d._files if f.ino == ino]
 
     def unsure_name(self, f):
         """With a lookup cache, another mount may still resolve f's name to what it named before: it changed within
@@ -317,11 +323,16 @@ class Directory(object):
         else:  # names from a names file repeat
             f.slot = old.slot
             self._files[f.slot] = f
+            if old in self.hot:  # the replaced file must stop being picked through the hot list
+                self.hot.remove(old)
         self.files_dict[name_hash(f.name)] = f
 
     def _drop(self, f):
+        if not 0 <= f.slot < len(self._files) or self._files[f.slot] is not f:
+            return  # already replaced or dropped; dropping it would evict its successor
         f.leave_group(still_linked=f.ondisk is not False)
-        del self.files_dict[name_hash(f.name)]
+        if self.files_dict.get(name_hash(f.name)) is f:
+            del self.files_dict[name_hash(f.name)]
         if f in self.hot:
             self.hot.remove(f)
         last = self._files.pop()
@@ -399,6 +410,7 @@ class File(object):
         self.size = 0
         self.size_known = True  # size is exact: no failed or overlapping data mutation since it was last set
         self.ino = None  # inode seen by an exclusive operation; kept across renames
+        self.mode = None  # permission bits an exclusive operation saw; kept across renames, per inode
         self.inode = None  # Inode last seen under this name with no delete/rename racing; hot files have one too
         self.leaving = None  # the Inode a dispatched delete/rename takes away
         self.moved_away = []  # Inodes renamed away from this name: nothing sent on it later may reach them
@@ -588,7 +600,7 @@ class File(object):
     def data_state(self):
         return {'write_id': self.write_id, 'chunk_size': self.data_pattern_len,
                 'hash': self.data_pattern_hash, 'offset': self.data_pattern_offset, 'size': self.size,
-                'size_known': self.size_known, 'ino': self.ino}
+                'size_known': self.size_known, 'ino': self.ino, 'mode': self.mode}
 
     def set_data_state(self, state):
         self.write_id = state['write_id']
@@ -598,6 +610,7 @@ class File(object):
         self.size = state['size']
         self.size_known = state['size_known']
         self.ino = state['ino']
+        self.mode = state.get('mode')
 
 
 class Inode(object):
@@ -635,4 +648,4 @@ class Link(object):
 
 
 EMPTY_DATA_STATE = {'write_id': 0, 'chunk_size': 0, 'hash': EMPTY_HASH, 'offset': 0, 'size': 0,
-                    'size_known': True, 'ino': None}
+                    'size_known': True, 'ino': None, 'mode': None}

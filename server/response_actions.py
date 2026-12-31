@@ -130,7 +130,8 @@ SIZE_CHECKED = ('read', 'write', 'truncate')  # see the size at open, which NFS 
 def _check_observed(logger, incoming_message, dir_tree, request):
     """The inode, size and link count an operation on an exclusive file saw before acting must be what earlier
     operations on any mount established; then inode and size are adopted, so values left unknown are learned again.
-    A bare stat may see attributes cached for up to acregmax, so it only checks the inode."""
+    A bare stat may see attributes cached for up to acregmax, so it only checks the inode (and its mode is
+    not adopted either)."""
     seen = incoming_message['data']
     if 'ino' not in seen:
         return False
@@ -155,13 +156,16 @@ def _check_observed(logger, incoming_message, dir_tree, request):
     if not request.get('exclusive'):
         return critical
     # With check_ino off (SMB noserverino) the inode number is invented by the client's mount and the link
-    # count is that mount's stale view of it; the size, from the same fstat, still has to match
+    # count is that mount's stale view of it; the size, from the same fstat, still has to match. With
+    # check_mode off (SMB) the mode bits are synthesized by the CIFS client, so they are not compared
     checks = [('inode', seen['ino'], request['expect_ino'])] if dir_tree.check_ino else []
     if action in SIZE_CHECKED:
         checks.append(('size', seen['seen_size'], request['expect_size']))
         if dir_tree.check_ino:
             nlink = request.get('expect_nlink')
             checks.append(('nlink' if nlink == 1 else 'shared nlink', seen['nlink'], nlink))
+        if dir_tree.check_mode:
+            checks.append(('mode', seen['mode'], request.get('expect_mode')))
     for what, got, expected in checks:
         if expected is None:
             continue
@@ -173,7 +177,7 @@ def _check_observed(logger, incoming_message, dir_tree, request):
     if f is not None and _same_incarnation(f, request):
         f.ino = seen['ino']
         if action in SIZE_CHECKED:
-            f.size, f.size_known = seen['seen_size'], True
+            f.size, f.size_known, f.mode = seen['seen_size'], True, seen['mode']
     return critical
 
 
@@ -402,8 +406,8 @@ def rename_success(logger, incoming_message, dir_tree, request):
         new_file.renamed_from = rfile
     if dir_tree.name_cache_s:
         rfile.renamed_to = new_file
-    if rfile.contended:  # overlapping results may have settled its inode and size wrongly
-        new_file.ino, new_file.size_known = None, False
+    if rfile.contended:  # overlapping results may have settled its inode, size and mode wrongly
+        new_file.ino, new_file.mode, new_file.size_known = None, None, False
     logger.debug(f"File {request['target']} is renamed to {new_file.name}")
     return False
 
@@ -433,11 +437,11 @@ def rename_exist_success(logger, incoming_message, dir_tree, request):
         src_file.renamed_to = dst_file
     if not _same_incarnation(dst_file, request, prefix='dst_'):
         dst_file.end_write(False)
-        dst_file.ino, dst_file.size_known = None, False
+        dst_file.ino, dst_file.mode, dst_file.size_known = None, None, False
         return False
     dst_file.set_data_state(request['src_state'])
     if src_file is None or src_file.contended:
-        dst_file.ino, dst_file.size_known = None, False
+        dst_file.ino, dst_file.mode, dst_file.size_known = None, None, False
     dst_file.ondisk = True
     dst_file.end_write(src_ok)
     logger.debug(f"File {request['rename_source']} is moved over {request['rename_dest']}")
@@ -510,6 +514,30 @@ def link_success(logger, incoming_message, dir_tree, request):
     return False
 
 
+def chmod_success(logger, incoming_message, dir_tree, request):
+    got = incoming_message['data']['mode']
+    critical = False
+    if dir_tree.check_mode and got != request['new_mode']:
+        logger.error(f"chmod of {request['target']} (mount {incoming_message.get('mount_point')}) set mode "
+                     f"{got:04o}, expected {request['new_mode']:04o}")
+        critical = True
+    _, f = _lookup(dir_tree, request['target'])
+    if f is not None and _same_incarnation(f, request):
+        f.mode = got
+    elif request.get('expect_ino') is not None:
+        # The name no longer resolves to the file (its directory moved, or the name's tracking entry was
+        # replaced), but the inode may still be tracked under its other names: the mode is the inode's.
+        # A tracked file in the dispatch's generation anchors the inode's identity; its other names have
+        # generations of their own, so they follow without the generation check.
+        tracked = dir_tree.files_by_inode(request['expect_ino'])
+        if any(t.ns_gen == request.get('ns_gen') for t in tracked):
+            for t in tracked:
+                t.mode = got
+                for sibling in t.siblings():
+                    sibling.mode = got
+    return critical
+
+
 def rmdir_success(logger, incoming_message, dir_tree, request):
     rdir = dir_tree.get_dir(request['target'])
     if rdir is not None:
@@ -537,6 +565,7 @@ SUCCESS_HANDLERS = {
     'symlink': symlink_success,
     'readlink': readlink_success,
     'link': link_success,
+    'chmod': chmod_success,
 }
 
 BENIGN_ERRORS = {
@@ -555,6 +584,7 @@ BENIGN_ERRORS = {
     'symlink':      set(),
     'readlink':     set(),
     'link':         set(),
+    'chmod':        {error_codes.NO_TARGET},
 }
 
 # Expected only when a delete/rename of the file, or a rename over it, raced the operation (RFC 1813: NFS3ERR_STALE

@@ -400,6 +400,9 @@ def main():
     test_config = load_config()
     test_config['name_cache_s'] = name_cache_s(args.mount_options, args.mtype)
     test_config['check_ino'] = check_ino(args.mount_options, args.mtype)
+    # CIFS synthesizes the permission bits it reports (from the mount uid/gid and the read-only attribute),
+    # so a mode set through an SMB mount cannot be compared with what another mount sees
+    test_config['check_mode'] = not args.mtype.startswith('smb')
     apply_mtype_defaults(test_config, args.mtype)
     logger.info("Starting SUB Logger process")
     sub_logger_process = Process(target=run_sub_logger, name="sub_logger",

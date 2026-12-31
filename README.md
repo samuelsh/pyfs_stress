@@ -22,10 +22,10 @@ any NFS or SMB server: it needs nothing on the server beyond the export.
 - NFS (v3, v4, v4.1) and SMB (1, 2, 3) mounts; each client can mount the export through a range of server
   addresses
 - Operations: `mkdir`, `rmdir`, `list`, `touch`, `stat`, `read`, `write`, `truncate`, `delete`, `rename`,
-  `rename` over an existing file, `rename_dir`, `symlink`, `readlink`, `link`
+  `rename` over an existing file, `rename_dir`, `symlink`, `readlink`, `link`, `chmod`
 - Self-describing data: every 4 KB block is stamped with its run, write and offset, so misplaced, stale and
   torn blocks are detected and reported precisely
-- Checks of names, listings, inodes, sizes and link counts across mounts
+- Checks of names, listings, inodes, sizes, modes and link counts across mounts
 - Hot files with deliberately overlapping operations, to provoke races
 - Weighted workload profiles (JSON), random and sequential I/O, NFS advisory locking (`fcntl`)
 - Journal of every request and result, live client errors on the controller, `--seed` for reproducible
