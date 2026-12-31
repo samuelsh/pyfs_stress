@@ -18,7 +18,7 @@ Status: `[ ]` open, `[x]` done, `[~]` partially done / follow-up needed.
 | M7 Hard links and symlinks | Done |
 | M8 Full checks, several hosts, NFSv4.1 | Done |
 | M9 SMB | Done for SMB3 |
-| M10 Data through symlinks | In progress |
+| M10 Data through symlinks | Done |
 | M11 `chmod`/`chown` | Open |
 | M12 xattrs | Open |
 
@@ -928,11 +928,17 @@ suspect.
         now, but the test server refused SMB 2.0, and an SMB 1.0 mount hung
         after invalid responses. SMB 2.1 gave no recorded result.
 
-- [ ] **M10 Data through symlinks.** A share of `read`, `write` and
+- [x] **M10 Data through symlinks.** A share of `read`, `write` and
       `truncate` opens its file through a tracked symlink. The request still
       names the file, so every existing data, size and inode check applies.
       Exit: 1 h `--strict` on NFSv3 and on SMB3, 0 critical errors, non-zero
       counts for all three operations, clean `--verify`.
+  - [x] Both client VMs, NFSv3, 1 h `--strict` (Dec 31, seed 7): 2,614,607
+        operations, 0 critical errors; through symlinks: 23,071 reads,
+        48,822 writes, 6,305 truncates; `--verify` read all 102,657 files.
+  - [x] Both client VMs, SMB3, 1 h `--strict` (Dec 31, seed 7): 3,995,506
+        operations, 0 critical errors; through symlinks: 42,766 reads,
+        90,542 writes, 11,825 truncates; `--verify` read all 101,512 files.
 - [ ] **M11 `chmod`/`chown`.** Expected mode and owner per file, checked by
       operations on other mounts. NFS first: SMB mounts force `uid`/`gid`.
 - [ ] **M12 xattrs.** Set, get, list and remove, skipped where the client or
